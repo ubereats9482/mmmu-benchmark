@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 import re
@@ -13,7 +14,7 @@ from tqdm import tqdm
 
 from mmmu_benchmark.adapters.base import BaseAdapter, ModelResponse, RetryableAPIError
 from mmmu_benchmark.dataset import MMMUItem
-from mmmu_benchmark.metrics import compute_metrics
+from mmmu_benchmark.metrics import compute_metrics, deduplicate_records
 from mmmu_benchmark.parser import evaluate_response
 from mmmu_benchmark.prompt import build_prompt_parts, build_prompt_text
 
@@ -31,8 +32,12 @@ MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
 
 
 def sanitize_model_name(model_name: str) -> str:
-    """Convert model name into a filesystem-safe identifier."""
-    return re.sub(r"[^A-Za-z0-9._-]+", "_", model_name).strip("_")
+    """Convert model name into a collision-free filesystem-safe identifier."""
+    sanitized = re.sub(r"[^A-Za-z0-9._-]+", "_", model_name).strip("_") or "model"
+    if sanitized != model_name:
+        digest = hashlib.sha256(model_name.encode("utf-8")).hexdigest()[:8]
+        return f"{sanitized}_{digest}"
+    return sanitized
 
 
 def load_jsonl_records(
@@ -157,8 +162,11 @@ def run_evaluation(
     existing_records = (
         load_jsonl_records(jsonl_path, recover_trailing=True) if resume else []
     )
+    latest_by_id = deduplicate_records(
+        [r for r in existing_records if r.get("model") in (None, adapter.model_name)]
+    )
     completed_ids: set[str] = set()
-    for r in existing_records:
+    for r in latest_by_id:
         if r.get("status") != "success":
             continue
         has_raw = isinstance(r.get("raw_response"), str)
@@ -172,6 +180,11 @@ def run_evaluation(
     pending_items = [item for item in items if item.id not in completed_ids]
 
     mode = "a" if resume and jsonl_path.exists() else "w"
+    if mode == "a" and jsonl_path.stat().st_size > 0:
+        with jsonl_path.open("rb+") as bf:
+            bf.seek(-1, 2)
+            if bf.read(1) != b"\n":
+                bf.write(b"\n")
     with jsonl_path.open(mode, encoding="utf-8") as f:
         for item in tqdm(pending_items, desc=f"Eval {adapter.model_name}", unit="q"):
             try:
@@ -194,6 +207,7 @@ def run_evaluation(
                 )
                 record = {
                     "id": item.id,
+                    "model": adapter.model_name,
                     "subject": item.subject,
                     "discipline": item.discipline,
                     "question_type": item.question_type,
@@ -214,6 +228,7 @@ def run_evaluation(
             except Exception as exc:
                 record = {
                     "id": item.id,
+                    "model": adapter.model_name,
                     "subject": item.subject,
                     "discipline": item.discipline,
                     "question_type": item.question_type,
@@ -237,6 +252,8 @@ def run_evaluation(
     item_by_id = {item.id: item for item in items}
     scoped_records: list[dict[str, Any]] = []
     for r in all_records:
+        if r.get("model") not in (None, adapter.model_name):
+            continue
         rid = str(r["id"])
         item = item_by_id.get(rid)
         if item is None:

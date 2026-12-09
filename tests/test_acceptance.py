@@ -345,3 +345,90 @@ def test_stratified_sample_covers_subjects() -> None:
     assert len(s1) == 60
     assert [x.id for x in s1] == [x.id for x in s2]
     assert len({x.subject for x in s1}) == len(ALL_SUBJECTS)
+
+
+def test_distinct_model_names_do_not_collide_on_resume(tmp_path: Path) -> None:
+    """Distinct model names like qwen3:8b and qwen3_8b must not share JSONL files."""
+    items = [_make_item("q_col", answer="A")]
+    adapter1 = MockAdapter({"q_col": [r"\boxed{A}"]})
+    adapter1.model_name = "qwen3:8b"
+    res1 = run_evaluation(items, adapter1, output_dir=tmp_path, resume=True)
+
+    adapter2 = MockAdapter({"q_col": [r"\boxed{B}"]})
+    adapter2.model_name = "qwen3_8b"
+    res2 = run_evaluation(items, adapter2, output_dir=tmp_path, resume=True)
+
+    assert res1["results_jsonl"] != res2["results_jsonl"]
+    assert res1["metrics"]["overall"]["n_correct"] == 1
+    assert res2["metrics"]["overall"]["n_correct"] == 0
+
+
+def test_append_adds_missing_newline_separator(tmp_path: Path) -> None:
+    """Appending to a valid JSONL lacking a trailing newline inserts a separator."""
+    items = [_make_item("q_0", answer="A"), _make_item("q_1", answer="A")]
+    jsonl_path = tmp_path / "results_mock-model_validation.jsonl"
+    first_rec = {
+        "id": "q_0",
+        "model": "mock-model",
+        "subject": "Math",
+        "discipline": "Science",
+        "question_type": "multiple-choice",
+        "gold_answer": "A",
+        "predicted_answer": "A",
+        "is_correct": True,
+        "parse_failed": False,
+        "is_fallback": False,
+        "strict_parsing": False,
+        "random_seed": 42,
+        "status": "success",
+    }
+    # Write without trailing newline
+    jsonl_path.write_text(json.dumps(first_rec), encoding="utf-8")
+
+    adapter = MockAdapter({"q_1": [r"\boxed{A}"]})
+    summary = run_evaluation(items, adapter, output_dir=tmp_path, resume=True)
+    assert summary["metrics"]["overall"]["n_total"] == 2
+    assert summary["metrics"]["overall"]["n_correct"] == 2
+
+
+def test_resume_uses_latest_record_status_matching_scoring(tmp_path: Path) -> None:
+    """Resume must inspect the latest record per id, matching deduplicate_records."""
+    items = [_make_item("q_flip", answer="A")]
+    jsonl_path = tmp_path / "results_mock-model_validation.jsonl"
+    older_success = {
+        "id": "q_flip",
+        "subject": "Math",
+        "discipline": "Science",
+        "question_type": "multiple-choice",
+        "gold_answer": "A",
+        "predicted_answer": "A",
+        "is_correct": True,
+        "parse_failed": True,
+        "is_fallback": True,
+        "status": "success",
+    }
+    newer_error = {
+        "id": "q_flip",
+        "subject": "Math",
+        "discipline": "Science",
+        "question_type": "multiple-choice",
+        "gold_answer": "A",
+        "predicted_answer": None,
+        "is_correct": False,
+        "parse_failed": False,
+        "is_fallback": False,
+        "status": "api_error",
+    }
+    jsonl_path.write_text(
+        json.dumps(older_success) + "\n" + json.dumps(newer_error) + "\n",
+        encoding="utf-8",
+    )
+
+    adapter = MockAdapter({"q_flip": [r"\boxed{A}"]})
+    summary = run_evaluation(
+        items, adapter, output_dir=tmp_path, strict_parsing=False, resume=True
+    )
+    assert adapter.calls["q_flip"] == 1
+    assert summary["metrics"]["overall"]["n_correct"] == 1
+    assert summary["metrics"]["overall"]["api_error_count"] == 0
+
