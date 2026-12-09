@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
+import httpx
 from google import genai
 from google.genai import types
 from google.genai.errors import APIError
@@ -13,17 +14,26 @@ from mmmu_benchmark.adapters.base import BaseAdapter, ModelResponse, RetryableAP
 from mmmu_benchmark.prompt import ImagePart, PromptPart, TextPart
 
 RETRYABLE_HTTP_CODES = {429, 500, 502, 503, 504}
+DEFAULT_TIMEOUT_MS = 120_000
 
 
 class GeminiAdapter(BaseAdapter):
     """Adapter for Gemini and Gemma models via Gemini Developer API."""
 
-    def __init__(self, model_name: str, api_key: str | None = None) -> None:
+    def __init__(
+        self,
+        model_name: str,
+        api_key: str | None = None,
+        timeout_ms: int = DEFAULT_TIMEOUT_MS,
+    ) -> None:
         super().__init__(model_name)
         key = api_key or os.getenv("GEMINI_API_KEY")
         if not key:
             raise ValueError("GEMINI_API_KEY is required for GeminiAdapter.")
-        self.client = genai.Client(api_key=key)
+        self.client = genai.Client(
+            api_key=key,
+            http_options=types.HttpOptions(timeout=timeout_ms),
+        )
 
     def generate(
         self,
@@ -57,7 +67,7 @@ class GeminiAdapter(BaseAdapter):
             if code in RETRYABLE_HTTP_CODES:
                 raise RetryableAPIError(f"Gemini API error {code}: {exc}") from exc
             raise
-        except (TimeoutError, ConnectionError, OSError) as exc:
+        except (TimeoutError, ConnectionError, OSError, httpx.TransportError) as exc:
             raise RetryableAPIError(f"Network error calling Gemini API: {exc}") from exc
 
         thoughts: list[str] = []

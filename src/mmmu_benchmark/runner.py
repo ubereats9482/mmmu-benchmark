@@ -35,27 +35,45 @@ def sanitize_model_name(model_name: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", model_name).strip("_")
 
 
-def load_jsonl_records(path: Path) -> list[dict[str, Any]]:
-    """Load existing JSONL records if file exists."""
+def load_jsonl_records(
+    path: Path, *, recover_trailing: bool = False
+) -> list[dict[str, Any]]:
+    """Load existing JSONL records if file exists, optionally truncating a partial tail."""
     if not path.exists():
         return []
     records: list[dict[str, Any]] = []
-    with path.open("r", encoding="utf-8") as f:
-        for line in f:
+    raw_lines = path.read_bytes().splitlines(keepends=True)
+    valid_end_offset = 0
+    for idx, raw_line in enumerate(raw_lines):
+        try:
+            line = raw_line.decode("utf-8")
             stripped = line.strip()
             if stripped:
                 records.append(json.loads(stripped))
+            valid_end_offset += len(raw_line)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            has_later_content = any(later.strip() for later in raw_lines[idx + 1 :])
+            if recover_trailing and not has_later_content:
+                with path.open("r+b") as f:
+                    f.truncate(valid_end_offset)
+                break
+            raise
     return records
 
 
-def estimate_cost(items: list[MMMUItem], model_name: str) -> dict[str, Any]:
+def estimate_cost(
+    items: list[MMMUItem],
+    model_name: str,
+    *,
+    max_tokens: int = 512,
+) -> dict[str, Any]:
     """Estimate token usage and USD cost for a list of MMMU items."""
     est_in_tokens = 0
     for item in items:
         text_chars = len(build_prompt_text(item))
         # Rough estimate: ~4 chars/token + ~258 tokens per image
         est_in_tokens += (text_chars // 4) + (len(item.images) * 258)
-    est_out_tokens = len(items) * 512  # conservative CoT estimate
+    est_out_tokens = len(items) * max_tokens
 
     in_price, out_price = MODEL_PRICING_PER_1M.get(model_name, (0.0, 0.0))
     est_usd = (est_in_tokens / 1_000_000) * in_price + (est_out_tokens / 1_000_000) * out_price
@@ -121,7 +139,7 @@ def run_evaluation(
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
     """Run MMMU evaluation on items with JSONL persistence, resume, and summary output."""
-    cost_info = estimate_cost(items, adapter.model_name)
+    cost_info = estimate_cost(items, adapter.model_name, max_tokens=max_tokens)
     if max_budget_usd is not None and cost_info["estimated_cost_usd"] > max_budget_usd:
         raise RuntimeError(
             f"Estimated cost ${cost_info['estimated_cost_usd']:.4f} exceeds "
@@ -136,10 +154,20 @@ def run_evaluation(
     jsonl_path = output_dir / f"results_{safe_model}_{split}.jsonl"
     summary_path = output_dir / f"summary_{safe_model}_{split}.json"
 
-    existing_records = load_jsonl_records(jsonl_path) if resume else []
-    completed_ids = {
-        str(r["id"]) for r in existing_records if r.get("status") == "success"
-    }
+    existing_records = (
+        load_jsonl_records(jsonl_path, recover_trailing=True) if resume else []
+    )
+    completed_ids: set[str] = set()
+    for r in existing_records:
+        if r.get("status") != "success":
+            continue
+        has_raw = isinstance(r.get("raw_response"), str)
+        incompatible_without_raw = not has_raw and (
+            (strict_parsing and r.get("is_fallback"))
+            or ("strict_parsing" in r and r.get("strict_parsing") != strict_parsing)
+        )
+        if not incompatible_without_raw:
+            completed_ids.add(str(r["id"]))
 
     pending_items = [item for item in items if item.id not in completed_ids]
 
@@ -174,6 +202,8 @@ def run_evaluation(
                     "is_correct": parsed.is_correct,
                     "parse_failed": parsed.parse_failed,
                     "is_fallback": parsed.is_fallback,
+                    "strict_parsing": strict_parsing,
+                    "random_seed": random_seed,
                     "status": "success",
                     "attempts": attempts,
                     "raw_response": resp.text,
@@ -204,8 +234,40 @@ def run_evaluation(
             f.flush()
 
     all_records = load_jsonl_records(jsonl_path)
-    target_ids = {item.id for item in items}
-    scoped_records = [r for r in all_records if str(r["id"]) in target_ids]
+    item_by_id = {item.id: item for item in items}
+    scoped_records: list[dict[str, Any]] = []
+    for r in all_records:
+        rid = str(r["id"])
+        item = item_by_id.get(rid)
+        if item is None:
+            continue
+        if (
+            r.get("status") == "success"
+            and isinstance(r.get("raw_response"), str)
+            and (
+                r.get("strict_parsing") != strict_parsing
+                or r.get("random_seed") != random_seed
+            )
+        ):
+            reparsed = evaluate_response(
+                r["raw_response"],
+                item.question_type,
+                item.answer,
+                item.options,
+                item.id,
+                strict_parsing=strict_parsing,
+                random_seed=random_seed,
+            )
+            r = {
+                **r,
+                "predicted_answer": reparsed.predicted_answer,
+                "is_correct": reparsed.is_correct,
+                "parse_failed": reparsed.parse_failed,
+                "is_fallback": reparsed.is_fallback,
+                "strict_parsing": strict_parsing,
+                "random_seed": random_seed,
+            }
+        scoped_records.append(r)
 
     metrics = compute_metrics(scoped_records)
     summary = {

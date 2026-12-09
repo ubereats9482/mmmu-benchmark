@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import random
 import re
 from dataclasses import dataclass
@@ -9,6 +10,10 @@ from fractions import Fraction
 
 REASONING_TAG_RE = re.compile(
     r"<(think|thought|reasoning)>.*?</\1>",
+    re.IGNORECASE | re.DOTALL,
+)
+UNTERMINATED_REASONING_TAG_RE = re.compile(
+    r"<(think|thought|reasoning)>.*$",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -25,10 +30,11 @@ class ParseResult:
 
 
 def strip_reasoning_tags(text: str) -> str:
-    """Remove <think>...</think> and similar reasoning blocks before answer extraction."""
+    """Remove <think>...</think> and unterminated reasoning blocks before extraction."""
     if not text:
         return ""
-    return REASONING_TAG_RE.sub("", text).strip()
+    cleaned = REASONING_TAG_RE.sub("", text)
+    return UNTERMINATED_REASONING_TAG_RE.sub("", cleaned).strip()
 
 
 def get_mcq_candidates(options: list[str]) -> list[str]:
@@ -106,6 +112,12 @@ def extract_mcq_choice(text: str, candidates: list[str], options: list[str]) -> 
     if len(matched_letters) == 1:
         return matched_letters[0]
 
+    # 5. Standalone uppercase candidate letter bounded by whitespace or punctuation
+    standalone_matches = re.findall(r"(?<![A-Za-z0-9])([A-Z])(?![A-Za-z0-9])", tail)
+    for match in reversed(standalone_matches):
+        if match in candidate_set and match != "I":
+            return match
+
     return None
 
 
@@ -164,8 +176,8 @@ def extract_open_answer(text: str) -> str | None:
     return None
 
 
-def check_open_answer(pred: str, gold: str) -> bool:
-    """Compare predicted open-ended answer against gold answer."""
+def _check_single_open_answer(pred: str, gold: str) -> bool:
+    """Compare predicted open-ended answer against a single gold answer."""
     pred_norm = normalize_open_answer(pred)
     gold_norm = normalize_open_answer(gold)
     if not pred_norm:
@@ -176,15 +188,31 @@ def check_open_answer(pred: str, gold: str) -> bool:
     pred_num = _to_float(pred)
     gold_num = _to_float(gold)
     if pred_num is not None and gold_num is not None:
-        return abs(pred_num - gold_num) <= 1e-4 * max(1.0, abs(gold_num))
+        return (
+            math.isfinite(pred_num)
+            and math.isfinite(gold_num)
+            and round(pred_num, 2) == round(gold_num, 2)
+        )
 
     return False
+
+
+def check_open_answer(pred: str, gold: str | list[str]) -> bool:
+    """Compare predicted open-ended answer against scalar or alternative gold answers."""
+    gold_list = [gold] if isinstance(gold, str) else list(gold)
+    return any(_check_single_open_answer(pred, str(g)) for g in gold_list)
+
+
+def _is_mcq_correct(predicted: str, gold_answer: str | list[str]) -> bool:
+    """Check MCQ prediction against scalar or list gold answer."""
+    gold_list = [gold_answer] if isinstance(gold_answer, str) else list(gold_answer)
+    return any(predicted == str(g).strip().upper() for g in gold_list)
 
 
 def evaluate_response(
     raw_response: str,
     question_type: str,
-    gold_answer: str,
+    gold_answer: str | list[str],
     options: list[str],
     question_id: str,
     *,
@@ -200,7 +228,7 @@ def evaluate_response(
         if extracted is not None:
             return ParseResult(
                 predicted_answer=extracted,
-                is_correct=(extracted == gold_answer.strip().upper()),
+                is_correct=_is_mcq_correct(extracted, gold_answer),
                 parse_failed=False,
                 is_fallback=False,
                 stripped_response=stripped,
@@ -221,7 +249,7 @@ def evaluate_response(
         fallback_choice = rng.choice(candidates)
         return ParseResult(
             predicted_answer=fallback_choice,
-            is_correct=(fallback_choice == gold_answer.strip().upper()),
+            is_correct=_is_mcq_correct(fallback_choice, gold_answer),
             parse_failed=True,
             is_fallback=True,
             stripped_response=stripped,

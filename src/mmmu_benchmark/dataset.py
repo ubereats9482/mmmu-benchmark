@@ -52,8 +52,25 @@ class MMMUItem:
     question_type: str  # "multiple-choice" or "open"
     question: str
     options: list[str]
-    answer: str
+    answer: str | list[str]
     images: list[Image.Image]  # Ordered image_1 .. image_7 (non-None)
+
+
+def parse_answer_field(raw_answer: Any) -> str | list[str]:
+    """Parse MMMU answer field, decoding serialized alternative-answer lists."""
+    if isinstance(raw_answer, list):
+        return [str(a).strip() for a in raw_answer if str(a).strip()]
+    text = str(raw_answer or "").strip()
+    if text.startswith("[") and text.endswith("]"):
+        try:
+            parsed = ast.literal_eval(text)
+            if isinstance(parsed, list):
+                items = [str(a).strip() for a in parsed if str(a).strip()]
+                if items:
+                    return items
+        except (ValueError, SyntaxError):
+            pass
+    return text
 
 
 def parse_options_field(raw_options: Any) -> list[str]:
@@ -100,7 +117,7 @@ def normalize_row(row: dict[str, Any], subject: str) -> MMMUItem:
         question_type=q_type,
         question=str(row.get("question", "")),
         options=options,
-        answer=str(row.get("answer", "")).strip(),
+        answer=parse_answer_field(row.get("answer")),
         images=extract_ordered_images(row),
     )
 
@@ -144,16 +161,40 @@ def stratified_sample(
     for subject in subjects:
         group = list(by_subject[subject])
         rng.shuffle(group)
-        # Prioritize diversity: try to include open-ended or multi-image if present
-        group.sort(
-            key=lambda x: (
-                0 if x.question_type == "open" else 1,
-                0 if len(x.images) > 1 else 1,
-            )
-        )
         take = min(per_subject_base, len(group))
-        selected.extend(group[:take])
-        remaining_pool.extend(group[take:])
+        # Stratify across available question types and image-count groups
+        strata: dict[tuple[str, bool], list[MMMUItem]] = defaultdict(list)
+        for item in group:
+            strata[(item.question_type, len(item.images) > 1)].append(item)
+
+        picked: list[MMMUItem] = []
+        picked_ids: set[str] = set()
+        for q_type in ("open", "multiple-choice"):
+            if len(picked) >= take:
+                break
+            for is_multi in (True, False):
+                bucket = strata.get((q_type, is_multi))
+                if bucket:
+                    chosen = bucket.pop(0)
+                    picked.append(chosen)
+                    picked_ids.add(chosen.id)
+                    break
+        for key in sorted(strata.keys()):
+            if len(picked) >= take:
+                break
+            if strata[key]:
+                chosen = strata[key].pop(0)
+                picked.append(chosen)
+                picked_ids.add(chosen.id)
+        for item in group:
+            if len(picked) >= take:
+                break
+            if item.id not in picked_ids:
+                picked.append(item)
+                picked_ids.add(item.id)
+
+        selected.extend(picked)
+        remaining_pool.extend(item for item in group if item.id not in picked_ids)
 
     if len(selected) > n:
         rng.shuffle(selected)
