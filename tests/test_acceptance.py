@@ -432,3 +432,34 @@ def test_resume_uses_latest_record_status_matching_scoring(tmp_path: Path) -> No
     assert summary["metrics"]["overall"]["n_correct"] == 1
     assert summary["metrics"]["overall"]["api_error_count"] == 0
 
+
+def test_last_matching_option_text_selected() -> None:
+    """When multiple option texts appear in response, select the last occurring one."""
+    res = evaluate_response(
+        "red was my first thought, but the correct color is blue.",
+        "multiple-choice",
+        "B",
+        ["red", "blue"],
+        question_id="q_last_opt",
+        strict_parsing=True,
+    )
+    assert res.predicted_answer == "B"
+    assert res.is_correct is True
+    assert res.parse_failed is False
+
+
+def test_rescore_saved_response_when_gold_answer_changes(tmp_path: Path) -> None:
+    """Resume skips inference but rescores saved raw_response against updated gold answer."""
+    items_v1 = [_make_item("q_gold", options=["opt1", "opt2"], answer="B")]
+    adapter1 = MockAdapter({"q_gold": ["Answer: A"]})
+    summary1 = run_evaluation(items_v1, adapter1, output_dir=tmp_path, resume=True)
+    assert summary1["metrics"]["overall"]["n_correct"] == 0
+
+    # Dataset gold answer corrected from B to A; same parsing settings on resume
+    items_v2 = [_make_item("q_gold", options=["opt1", "opt2"], answer="A")]
+    adapter2 = MockAdapter({"q_gold": [r"\boxed{B}"]})
+    summary2 = run_evaluation(items_v2, adapter2, output_dir=tmp_path, resume=True)
+    assert "q_gold" not in adapter2.calls
+    assert summary2["metrics"]["overall"]["n_correct"] == 1
+
+

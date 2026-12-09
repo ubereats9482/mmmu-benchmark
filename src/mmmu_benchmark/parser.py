@@ -102,15 +102,19 @@ def extract_mcq_choice(text: str, candidates: list[str], options: list[str]) -> 
         if match.upper() in candidate_set:
             return match.upper()
 
-    # 4. Unique full-option text match
+    # 4. Full-option text match (select the option occurring last if multiple match)
     lowered = text.lower()
-    matched_letters: list[str] = []
+    best_letter: str | None = None
+    best_pos = -1
     for letter, opt_text in zip(candidates, options):
         clean_opt = opt_text.strip().lower()
-        if clean_opt and len(clean_opt) > 1 and clean_opt in lowered:
-            matched_letters.append(letter)
-    if len(matched_letters) == 1:
-        return matched_letters[0]
+        if clean_opt and len(clean_opt) > 1:
+            pos = lowered.rfind(clean_opt)
+            if pos > best_pos:
+                best_pos = pos
+                best_letter = letter
+    if best_letter is not None:
+        return best_letter
 
     # 5. Standalone uppercase candidate letter bounded by whitespace or punctuation
     standalone_matches = re.findall(r"(?<![A-Za-z0-9])([A-Z])(?![A-Za-z0-9])", tail)

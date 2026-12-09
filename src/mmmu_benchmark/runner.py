@@ -258,14 +258,7 @@ def run_evaluation(
         item = item_by_id.get(rid)
         if item is None:
             continue
-        if (
-            r.get("status") == "success"
-            and isinstance(r.get("raw_response"), str)
-            and (
-                r.get("strict_parsing") != strict_parsing
-                or r.get("random_seed") != random_seed
-            )
-        ):
+        if r.get("status") == "success" and isinstance(r.get("raw_response"), str):
             reparsed = evaluate_response(
                 r["raw_response"],
                 item.question_type,
@@ -277,6 +270,7 @@ def run_evaluation(
             )
             r = {
                 **r,
+                "gold_answer": item.answer,
                 "predicted_answer": reparsed.predicted_answer,
                 "is_correct": reparsed.is_correct,
                 "parse_failed": reparsed.parse_failed,
