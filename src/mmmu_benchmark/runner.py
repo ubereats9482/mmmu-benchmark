@@ -1,0 +1,220 @@
+"""Evaluation runner with exponential backoff, JSONL persistence, resume, and cost guard."""
+
+from __future__ import annotations
+
+import json
+import random
+import re
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from tqdm import tqdm
+
+from mmmu_benchmark.adapters.base import BaseAdapter, ModelResponse, RetryableAPIError
+from mmmu_benchmark.dataset import MMMUItem
+from mmmu_benchmark.metrics import compute_metrics
+from mmmu_benchmark.parser import evaluate_response
+from mmmu_benchmark.prompt import build_prompt_parts, build_prompt_text
+
+DEFAULT_MAX_RETRIES = 3
+DEFAULT_BASE_DELAY = 2.0
+
+# Approximate USD per 1M tokens (input, output) for dry-run cost estimation
+MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
+    "gemini-2.5-flash": (0.15, 0.60),
+    "gemini-2.5-pro": (1.25, 10.00),
+    "gemma-3-27b-it": (0.00, 0.00),  # Free tier / low cost via AI Studio
+    "gemma-3-12b-it": (0.00, 0.00),
+    "gemma-3-4b-it": (0.00, 0.00),
+}
+
+
+def sanitize_model_name(model_name: str) -> str:
+    """Convert model name into a filesystem-safe identifier."""
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", model_name).strip("_")
+
+
+def load_jsonl_records(path: Path) -> list[dict[str, Any]]:
+    """Load existing JSONL records if file exists."""
+    if not path.exists():
+        return []
+    records: list[dict[str, Any]] = []
+    with path.open("r", encoding="utf-8") as f:
+        for line in f:
+            stripped = line.strip()
+            if stripped:
+                records.append(json.loads(stripped))
+    return records
+
+
+def estimate_cost(items: list[MMMUItem], model_name: str) -> dict[str, Any]:
+    """Estimate token usage and USD cost for a list of MMMU items."""
+    est_in_tokens = 0
+    for item in items:
+        text_chars = len(build_prompt_text(item))
+        # Rough estimate: ~4 chars/token + ~258 tokens per image
+        est_in_tokens += (text_chars // 4) + (len(item.images) * 258)
+    est_out_tokens = len(items) * 512  # conservative CoT estimate
+
+    in_price, out_price = MODEL_PRICING_PER_1M.get(model_name, (0.0, 0.0))
+    est_usd = (est_in_tokens / 1_000_000) * in_price + (est_out_tokens / 1_000_000) * out_price
+    return {
+        "total_items": len(items),
+        "estimated_input_tokens": est_in_tokens,
+        "estimated_output_tokens": est_out_tokens,
+        "estimated_cost_usd": round(est_usd, 6),
+    }
+
+
+def call_with_retry(
+    adapter: BaseAdapter,
+    item: MMMUItem,
+    *,
+    max_retries: int = DEFAULT_MAX_RETRIES,
+    base_delay: float = DEFAULT_BASE_DELAY,
+    max_tokens: int = 2048,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> tuple[ModelResponse, int]:
+    """Execute adapter.generate with exponential backoff up to 1 + max_retries attempts."""
+    prompt_parts = build_prompt_parts(item)
+    total_attempts = 1 + max_retries
+    last_exc: Exception | None = None
+
+    for attempt in range(total_attempts):
+        try:
+            resp = adapter.generate(
+                prompt_parts,
+                temperature=0.0,
+                top_p=1.0,
+                max_tokens=max_tokens,
+            )
+            return resp, attempt + 1
+        except RetryableAPIError as exc:
+            last_exc = exc
+            if attempt < total_attempts - 1:
+                jitter = random.uniform(0.0, 0.5)
+                delay = base_delay * (2**attempt) + jitter
+                sleep_fn(delay)
+        except Exception as exc:
+            # Non-retryable error: fail fast for this item
+            raise exc
+
+    assert last_exc is not None
+    raise last_exc
+
+
+def run_evaluation(
+    items: list[MMMUItem],
+    adapter: BaseAdapter,
+    *,
+    split: str = "validation",
+    output_dir: Path = Path("results"),
+    strict_parsing: bool = False,
+    max_retries: int = DEFAULT_MAX_RETRIES,
+    base_delay: float = DEFAULT_BASE_DELAY,
+    random_seed: int = 42,
+    max_tokens: int = 2048,
+    resume: bool = True,
+    dry_run: bool = False,
+    max_budget_usd: float | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """Run MMMU evaluation on items with JSONL persistence, resume, and summary output."""
+    cost_info = estimate_cost(items, adapter.model_name)
+    if max_budget_usd is not None and cost_info["estimated_cost_usd"] > max_budget_usd:
+        raise RuntimeError(
+            f"Estimated cost ${cost_info['estimated_cost_usd']:.4f} exceeds "
+            f"--max-budget-usd ${max_budget_usd:.4f}."
+        )
+
+    if dry_run:
+        return {"dry_run": True, "cost_estimate": cost_info}
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    safe_model = sanitize_model_name(adapter.model_name)
+    jsonl_path = output_dir / f"results_{safe_model}_{split}.jsonl"
+    summary_path = output_dir / f"summary_{safe_model}_{split}.json"
+
+    existing_records = load_jsonl_records(jsonl_path) if resume else []
+    completed_ids = {
+        str(r["id"]) for r in existing_records if r.get("status") == "success"
+    }
+
+    pending_items = [item for item in items if item.id not in completed_ids]
+
+    mode = "a" if resume and jsonl_path.exists() else "w"
+    with jsonl_path.open(mode, encoding="utf-8") as f:
+        for item in tqdm(pending_items, desc=f"Eval {adapter.model_name}", unit="q"):
+            try:
+                resp, attempts = call_with_retry(
+                    adapter,
+                    item,
+                    max_retries=max_retries,
+                    base_delay=base_delay,
+                    max_tokens=max_tokens,
+                    sleep_fn=sleep_fn,
+                )
+                parsed = evaluate_response(
+                    resp.text,
+                    item.question_type,
+                    item.answer,
+                    item.options,
+                    item.id,
+                    strict_parsing=strict_parsing,
+                    random_seed=random_seed,
+                )
+                record = {
+                    "id": item.id,
+                    "subject": item.subject,
+                    "discipline": item.discipline,
+                    "question_type": item.question_type,
+                    "gold_answer": item.answer,
+                    "predicted_answer": parsed.predicted_answer,
+                    "is_correct": parsed.is_correct,
+                    "parse_failed": parsed.parse_failed,
+                    "is_fallback": parsed.is_fallback,
+                    "status": "success",
+                    "attempts": attempts,
+                    "raw_response": resp.text,
+                    "input_tokens": resp.input_tokens,
+                    "output_tokens": resp.output_tokens,
+                    "error": None,
+                }
+            except Exception as exc:
+                record = {
+                    "id": item.id,
+                    "subject": item.subject,
+                    "discipline": item.discipline,
+                    "question_type": item.question_type,
+                    "gold_answer": item.answer,
+                    "predicted_answer": None,
+                    "is_correct": False,
+                    "parse_failed": False,
+                    "is_fallback": False,
+                    "status": "api_error",
+                    "attempts": 1 + max_retries,
+                    "raw_response": "",
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "error": str(exc),
+                }
+
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+            f.flush()
+
+    all_records = load_jsonl_records(jsonl_path)
+    target_ids = {item.id for item in items}
+    scoped_records = [r for r in all_records if str(r["id"]) in target_ids]
+
+    metrics = compute_metrics(scoped_records)
+    summary = {
+        "model": adapter.model_name,
+        "split": split,
+        "strict_parsing": strict_parsing,
+        "random_seed": random_seed,
+        "results_jsonl": str(jsonl_path),
+        "metrics": metrics,
+    }
+    summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+    return summary

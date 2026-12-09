@@ -1,0 +1,39 @@
+"""Base model adapter interface and shared error types."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+
+from mmmu_benchmark.prompt import PromptPart
+
+
+class RetryableAPIError(Exception):
+    """Raised when an API error is transient and eligible for exponential backoff retry."""
+
+
+@dataclass
+class ModelResponse:
+    """Normalized model generation output."""
+
+    text: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
+class BaseAdapter(ABC):
+    """Abstract base class for MLLM adapters."""
+
+    def __init__(self, model_name: str) -> None:
+        self.model_name = model_name
+
+    @abstractmethod
+    def generate(
+        self,
+        prompt_parts: list[PromptPart],
+        *,
+        temperature: float = 0.0,
+        top_p: float = 1.0,
+        max_tokens: int = 2048,
+    ) -> ModelResponse:
+        """Generate a response given interleaved prompt parts."""

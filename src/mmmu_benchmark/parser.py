@@ -1,0 +1,247 @@
+"""Answer parsing, thinking-tag stripping, dynamic MCQ fallback, and open-ended normalization."""
+
+from __future__ import annotations
+
+import random
+import re
+from dataclasses import dataclass
+from fractions import Fraction
+
+REASONING_TAG_RE = re.compile(
+    r"<(think|thought|reasoning)>.*?</\1>",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+@dataclass
+class ParseResult:
+    """Result of parsing a model response."""
+
+    predicted_answer: str | None
+    is_correct: bool
+    parse_failed: bool
+    is_fallback: bool
+    stripped_response: str
+
+
+def strip_reasoning_tags(text: str) -> str:
+    """Remove <think>...</think> and similar reasoning blocks before answer extraction."""
+    if not text:
+        return ""
+    return REASONING_TAG_RE.sub("", text).strip()
+
+
+def get_mcq_candidates(options: list[str]) -> list[str]:
+    """Dynamically compute valid option letters O_i for a multiple-choice question."""
+    return [chr(ord("A") + i) for i in range(len(options))]
+
+
+def _extract_last_boxed(text: str) -> str | None:
+    """Extract the content of the last \\boxed{...} supporting nested braces."""
+    marker = r"\boxed{"
+    idx = text.rfind(marker)
+    if idx == -1:
+        return None
+    start = idx + len(marker)
+    depth = 1
+    pos = start
+    while pos < len(text) and depth > 0:
+        if text[pos] == "{":
+            depth += 1
+        elif text[pos] == "}":
+            depth -= 1
+        pos += 1
+    if depth == 0:
+        return text[start : pos - 1].strip()
+    return None
+
+
+def extract_mcq_choice(text: str, candidates: list[str], options: list[str]) -> str | None:
+    """Extract a valid option letter from candidates O_i using official-style rules."""
+    if not text or not candidates:
+        return None
+
+    candidate_set = set(candidates)
+
+    # 1. Check \boxed{...}
+    boxed = _extract_last_boxed(text)
+    if boxed:
+        m = re.match(r"^\(?([A-Z])\)?(?:[\.\)\s]|$)", boxed.strip(), re.IGNORECASE)
+        if m and m.group(1).upper() in candidate_set:
+            return m.group(1).upper()
+
+    # 2. Check explicit Answer: X / Final Answer: X patterns
+    ans_matches = re.findall(
+        r"(?:final\s+answer|answer)\s*(?:is|:)\s*\(?([A-Z])\)?\b",
+        text,
+        re.IGNORECASE,
+    )
+    for match in reversed(ans_matches):
+        if match.upper() in candidate_set:
+            return match.upper()
+
+    # 3. Check parenthesized (X) or standalone option line near the end
+    tail = "\n".join(text.strip().splitlines()[-3:])
+    paren_matches = re.findall(r"\(([A-Z])\)", tail, re.IGNORECASE)
+    for match in reversed(paren_matches):
+        if match.upper() in candidate_set:
+            return match.upper()
+
+    line_matches = re.findall(
+        r"^\s*\(?([A-Z])\)?[\.\)]?\s*$",
+        tail,
+        re.MULTILINE | re.IGNORECASE,
+    )
+    for match in reversed(line_matches):
+        if match.upper() in candidate_set:
+            return match.upper()
+
+    # 4. Unique full-option text match
+    lowered = text.lower()
+    matched_letters: list[str] = []
+    for letter, opt_text in zip(candidates, options):
+        clean_opt = opt_text.strip().lower()
+        if clean_opt and len(clean_opt) > 1 and clean_opt in lowered:
+            matched_letters.append(letter)
+    if len(matched_letters) == 1:
+        return matched_letters[0]
+
+    return None
+
+
+def _strip_latex_wrappers(text: str) -> str:
+    """Clean common LaTeX wrappers for open-ended comparison."""
+    s = text.strip()
+    s = re.sub(r"^\$+|\$+$", "", s).strip()
+    s = re.sub(r"\\text\{([^}]*)\}", r"\1", s)
+    s = re.sub(r"\\mathrm\{([^}]*)\}", r"\1", s)
+    s = re.sub(r"\\frac\{([^}]*)\}\{([^}]*)\}", r"\1/\2", s)
+    s = s.replace(",", "").replace("%", "").strip()
+    return s.rstrip(".").strip()
+
+
+def _to_float(val: str) -> float | None:
+    """Try converting string (including fractions) to float."""
+    cleaned = _strip_latex_wrappers(val)
+    try:
+        return float(cleaned)
+    except ValueError:
+        pass
+    if "/" in cleaned:
+        try:
+            return float(Fraction(cleaned))
+        except (ValueError, ZeroDivisionError):
+            pass
+    return None
+
+
+def normalize_open_answer(text: str) -> str:
+    """Normalize an open-ended answer string."""
+    return _strip_latex_wrappers(text).lower()
+
+
+def extract_open_answer(text: str) -> str | None:
+    """Extract open-ended answer from stripped model output."""
+    if not text:
+        return None
+    boxed = _extract_last_boxed(text)
+    if boxed:
+        return boxed
+
+    ans_match = re.findall(
+        r"(?:final\s+answer|answer)\s*(?:is|:)\s*(.+)$",
+        text,
+        re.IGNORECASE | re.MULTILINE,
+    )
+    if ans_match:
+        val = ans_match[-1].strip()
+        if val:
+            return val
+
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if lines:
+        return lines[-1]
+    return None
+
+
+def check_open_answer(pred: str, gold: str) -> bool:
+    """Compare predicted open-ended answer against gold answer."""
+    pred_norm = normalize_open_answer(pred)
+    gold_norm = normalize_open_answer(gold)
+    if not pred_norm:
+        return False
+    if pred_norm == gold_norm:
+        return True
+
+    pred_num = _to_float(pred)
+    gold_num = _to_float(gold)
+    if pred_num is not None and gold_num is not None:
+        return abs(pred_num - gold_num) <= 1e-4 * max(1.0, abs(gold_num))
+
+    return False
+
+
+def evaluate_response(
+    raw_response: str,
+    question_type: str,
+    gold_answer: str,
+    options: list[str],
+    question_id: str,
+    *,
+    strict_parsing: bool = False,
+    random_seed: int = 42,
+) -> ParseResult:
+    """Parse model response and determine correctness according to MMMU spec."""
+    stripped = strip_reasoning_tags(raw_response)
+
+    if question_type == "multiple-choice":
+        candidates = get_mcq_candidates(options)
+        extracted = extract_mcq_choice(stripped, candidates, options)
+        if extracted is not None:
+            return ParseResult(
+                predicted_answer=extracted,
+                is_correct=(extracted == gold_answer.strip().upper()),
+                parse_failed=False,
+                is_fallback=False,
+                stripped_response=stripped,
+            )
+
+        # Parse failed on MCQ
+        if strict_parsing or not candidates:
+            return ParseResult(
+                predicted_answer=None,
+                is_correct=False,
+                parse_failed=True,
+                is_fallback=False,
+                stripped_response=stripped,
+            )
+
+        # Seeded uniform random fallback from O_i
+        rng = random.Random(f"{random_seed}:{question_id}")
+        fallback_choice = rng.choice(candidates)
+        return ParseResult(
+            predicted_answer=fallback_choice,
+            is_correct=(fallback_choice == gold_answer.strip().upper()),
+            parse_failed=True,
+            is_fallback=True,
+            stripped_response=stripped,
+        )
+
+    # Open-ended: zero fallback regardless of strict_parsing
+    extracted_open = extract_open_answer(stripped)
+    if extracted_open is None or not extracted_open.strip():
+        return ParseResult(
+            predicted_answer=None,
+            is_correct=False,
+            parse_failed=True,
+            is_fallback=False,
+            stripped_response=stripped,
+        )
+
+    return ParseResult(
+        predicted_answer=extracted_open,
+        is_correct=check_open_answer(extracted_open, gold_answer),
+        parse_failed=False,
+        is_fallback=False,
+        stripped_response=stripped,
+    )
