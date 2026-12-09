@@ -60,7 +60,25 @@ class GeminiAdapter(BaseAdapter):
         except (TimeoutError, ConnectionError, OSError) as exc:
             raise RetryableAPIError(f"Network error calling Gemini API: {exc}") from exc
 
-        text = response.text or ""
+        thoughts: list[str] = []
+        answers: list[str] = []
+        candidates = getattr(response, "candidates", None) or []
+        if candidates and getattr(candidates[0], "content", None):
+            for part in getattr(candidates[0].content, "parts", None) or []:
+                part_text = getattr(part, "text", None) or ""
+                if not part_text:
+                    continue
+                if getattr(part, "thought", False):
+                    thoughts.append(part_text)
+                else:
+                    answers.append(part_text)
+
+        answer_text = "".join(answers) if answers else (response.text or "")
+        if thoughts:
+            text = f"<think>{''.join(thoughts)}</think>\n{answer_text}".strip()
+        else:
+            text = answer_text
+
         usage = getattr(response, "usage_metadata", None)
         in_tok = getattr(usage, "prompt_token_count", 0) or 0
         out_tok = getattr(usage, "candidates_token_count", 0) or 0

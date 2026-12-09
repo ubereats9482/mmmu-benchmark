@@ -115,7 +115,8 @@ def load_mmmu_dataset(
     target_subjects = subjects or ALL_SUBJECTS
     items: list[MMMUItem] = []
     for subject in target_subjects:
-        ds = load_dataset("MMMU/MMMU", subject, split=split)
+        data_file = f"hf://datasets/MMMU/MMMU/{subject}/{split}-*.parquet"
+        ds = load_dataset("parquet", data_files={split: data_file}, split=split)
         for row in ds:
             items.append(normalize_row(row, subject))
     return items

@@ -21,7 +21,7 @@ class OllamaAdapter(BaseAdapter):
         self,
         model_name: str,
         host: str | None = None,
-        timeout_seconds: float = 180.0,
+        timeout_seconds: float = 300.0,
     ) -> None:
         super().__init__(model_name)
         self.host = (host or os.getenv("OLLAMA_HOST") or "http://localhost:11434").rstrip("/")
@@ -81,8 +81,11 @@ class OllamaAdapter(BaseAdapter):
 
         data = resp.json()
         msg = data.get("message", {})
+        content = msg.get("content", "") or ""
+        thinking = msg.get("thinking", "") or ""
+        full_text = f"<think>{thinking}</think>\n{content}" if thinking else content
         return ModelResponse(
-            text=msg.get("content", "") or "",
+            text=full_text,
             input_tokens=int(data.get("prompt_eval_count", 0) or 0),
             output_tokens=int(data.get("eval_count", 0) or 0),
         )

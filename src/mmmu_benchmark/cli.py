@@ -57,7 +57,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--strict-parsing", action="store_true", help="Disable MCQ random fallback")
     parser.add_argument("--max-retries", type=int, default=DEFAULT_MAX_RETRIES)
     parser.add_argument("--random-seed", type=int, default=42)
-    parser.add_argument("--max-tokens", type=int, default=2048)
+    parser.add_argument("--max-tokens", type=int, default=8192)
     parser.add_argument("--output-dir", type=Path, default=Path("results"))
     parser.add_argument("--no-resume", action="store_true", help="Overwrite existing JSONL results")
     parser.add_argument("--dry-run", action="store_true", help="Estimate tokens and cost only")
