@@ -180,25 +180,45 @@ def extract_open_answer(text: str) -> str | None:
     return None
 
 
+def _extract_numbers(text: str) -> list[str]:
+    """Extract numeric tokens (commas, scientific, simple) matching MMMU eval_utils.py."""
+    pattern_commas = r"-?\b\d{1,3}(?:,\d{3})+\b"
+    pattern_scientific = r"-?\d+(?:\.\d+)?[eE][+-]?\d+"
+    pattern_simple = r"-?(?:\d+\.\d+|\.\d+|\d+\b)(?![eE][+-]?\d+)(?![,\d])"
+    return (
+        re.findall(pattern_commas, text)
+        + re.findall(pattern_scientific, text)
+        + re.findall(pattern_simple, text)
+    )
+
+
 def _check_single_open_answer(pred: str, gold: str) -> bool:
-    """Compare predicted open-ended answer against a single gold answer."""
+    """Compare predicted open-ended answer against a single gold answer (MMMU eval_utils)."""
     pred_norm = normalize_open_answer(pred)
     gold_norm = normalize_open_answer(gold)
-    if not pred_norm:
+    if not pred_norm or not gold_norm:
         return False
     if pred_norm == gold_norm:
         return True
 
-    pred_num = _to_float(pred)
     gold_num = _to_float(gold)
-    if pred_num is not None and gold_num is not None:
-        return (
-            math.isfinite(pred_num)
-            and math.isfinite(gold_num)
-            and round(pred_num, 2) == round(gold_num, 2)
-        )
+    if gold_num is not None and math.isfinite(gold_num):
+        gold_rounded = round(gold_num, 2)
+        pred_num = _to_float(pred)
+        if pred_num is not None and math.isfinite(pred_num):
+            if round(pred_num, 2) == gold_rounded:
+                return True
+        for token in _extract_numbers(pred):
+            tok_num = _to_float(token)
+            if tok_num is not None and math.isfinite(tok_num) and round(tok_num, 2) == gold_rounded:
+                return True
+        return False
 
-    return False
+    # Official MMMU eval_open string containment semantics
+    if len(gold_norm) == 1:
+        padded_pred = f" {pred_norm} "
+        return f" {gold_norm}" in padded_pred or f"{gold_norm} " in padded_pred
+    return gold_norm in pred_norm
 
 
 def check_open_answer(pred: str, gold: str | list[str]) -> bool:

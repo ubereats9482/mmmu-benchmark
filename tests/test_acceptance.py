@@ -8,7 +8,7 @@ from pathlib import Path
 from PIL import Image
 
 from mmmu_benchmark.adapters.base import BaseAdapter, ModelResponse, RetryableAPIError
-from mmmu_benchmark.dataset import ALL_SUBJECTS, MMMUItem, stratified_sample
+from mmmu_benchmark.dataset import ALL_SUBJECTS, SUBJECT_TO_DISCIPLINE, MMMUItem, stratified_sample
 from mmmu_benchmark.metrics import compute_metrics
 from mmmu_benchmark.parser import evaluate_response, get_mcq_candidates
 from mmmu_benchmark.prompt import ImagePart, TextPart, build_prompt_parts
@@ -461,5 +461,46 @@ def test_rescore_saved_response_when_gold_answer_changes(tmp_path: Path) -> None
     summary2 = run_evaluation(items_v2, adapter2, output_dir=tmp_path, resume=True)
     assert "q_gold" not in adapter2.calls
     assert summary2["metrics"]["overall"]["n_correct"] == 1
+
+
+def test_7b_official_reference_comparison_all_30_subjects(tmp_path: Path) -> None:
+    """Criterion 7: Production path matches official MMMU reference across all 30 subjects."""
+    items: list[MMMUItem] = []
+    behaviors: dict[str, list[object]] = {}
+    expected_subject_acc: dict[str, float] = {}
+
+    for idx, subj in enumerate(ALL_SUBJECTS):
+        disc = SUBJECT_TO_DISCIPLINE[subj]
+        q_mcq = _make_item(f"{subj}_mcq", subject=subj, discipline=disc, answer="B")
+        q_open = _make_item(
+            f"{subj}_open",
+            subject=subj,
+            discipline=disc,
+            q_type="open",
+            options=[],
+            answer="42" if idx % 2 == 0 else "Paris",
+        )
+        items.extend([q_mcq, q_open])
+
+        # Every subject gets MCQ right; even-indexed subjects get open-ended right
+        # (with units/prose matching official eval_utils.py)
+        behaviors[q_mcq.id] = [r"Answer: B"]
+        if idx % 2 == 0:
+            behaviors[q_open.id] = [r"\boxed{42.00 meters}"]
+            expected_subject_acc[subj] = 1.0
+        else:
+            behaviors[q_open.id] = [r"\boxed{London}"]
+            expected_subject_acc[subj] = 0.5
+
+    adapter = MockAdapter(behaviors)
+    summary = run_evaluation(items, adapter, output_dir=tmp_path, strict_parsing=True)
+    metrics = summary["metrics"]
+
+    # 30 MCQs + 15 Open correct out of 60 total => 45/60 = 0.75 (micro-average)
+    assert metrics["overall"]["n_total"] == 60
+    assert metrics["overall"]["n_correct"] == 45
+    assert metrics["overall"]["acc_official"] == 0.75
+    for subj, exp_acc in expected_subject_acc.items():
+        assert metrics["subject_breakdown"][subj]["acc_official"] == exp_acc
 
 
