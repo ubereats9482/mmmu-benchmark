@@ -24,6 +24,18 @@ cp .env.example .env
 # Edit .env and fill in GEMINI_API_KEY (and HF_TOKEN if needed)
 ```
 
+The local Transformers provider is optional. Install it separately when needed:
+
+```bash
+uv pip install '.[transformers]'
+```
+
+It uses PyTorch, Accelerate, and Transformers 5.15 or newer. The first non-dry
+run downloads the selected model checkpoint from Hugging Face Hub; the
+`meta-models/Muse-Glimmer-30B` checkpoint is about 59.6 GB. Ensure the machine
+has enough disk space and memory before starting inference. `--dry-run` does
+not load the model or download its weights.
+
 ## Usage
 
 ### 1. Dry-Run (Cost & Token Estimation)
@@ -38,6 +50,9 @@ cp .env.example .env
 
 # Qwen via local Ollama
 .venv/bin/mmmu-eval --provider ollama --model qwen3.8:27b-mlx --smoke-test --limit 2
+
+# Muse Glimmer via local Hugging Face Transformers (downloads weights on first inference)
+.venv/bin/mmmu-eval --provider transformers --model meta-models/Muse-Glimmer-30B --smoke-test --limit 5
 ```
 
 ### 3. Smoke Test (60 Stratified Questions)

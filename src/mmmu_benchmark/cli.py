@@ -8,7 +8,12 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from mmmu_benchmark.adapters import BaseAdapter, GeminiAdapter, OllamaAdapter
+from mmmu_benchmark.adapters import (
+    BaseAdapter,
+    GeminiAdapter,
+    OllamaAdapter,
+    TransformersAdapter,
+)
 from mmmu_benchmark.dataset import load_mmmu_dataset, stratified_sample
 from mmmu_benchmark.runner import DEFAULT_MAX_RETRIES, run_evaluation
 
@@ -20,7 +25,11 @@ def build_adapter(provider: str, model: str) -> BaseAdapter:
         return GeminiAdapter(model_name=model)
     if prov == "ollama":
         return OllamaAdapter(model_name=model)
-    raise ValueError(f"Unsupported provider: {provider}. Choose 'gemini' or 'ollama'.")
+    if prov == "transformers":
+        return TransformersAdapter(model_name=model)
+    raise ValueError(
+        f"Unsupported provider: {provider}. Choose 'gemini', 'ollama', or 'transformers'."
+    )
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -28,7 +37,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         prog="mmmu-eval",
         description="Automated MMMU Benchmark evaluation aligned with official eval.py",
     )
-    parser.add_argument("--provider", required=True, choices=["gemini", "ollama"])
+    parser.add_argument(
+        "--provider", required=True, choices=["gemini", "ollama", "transformers"]
+    )
     parser.add_argument("--model", required=True, help="Model name (e.g. gemma-3-27b-it)")
     parser.add_argument("--split", default="validation", choices=["validation", "test", "dev"])
     parser.add_argument(

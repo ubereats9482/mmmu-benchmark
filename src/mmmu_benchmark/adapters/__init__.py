@@ -3,6 +3,7 @@
 from mmmu_benchmark.adapters.base import BaseAdapter, ModelResponse, RetryableAPIError
 from mmmu_benchmark.adapters.gemini import GeminiAdapter
 from mmmu_benchmark.adapters.ollama import OllamaAdapter
+from mmmu_benchmark.adapters.transformers import TransformersAdapter
 
 __all__ = [
     "BaseAdapter",
@@ -10,4 +11,5 @@ __all__ = [
     "ModelResponse",
     "OllamaAdapter",
     "RetryableAPIError",
+    "TransformersAdapter",
 ]
