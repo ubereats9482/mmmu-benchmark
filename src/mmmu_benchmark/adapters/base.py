@@ -19,6 +19,7 @@ class ModelResponse:
     text: str
     input_tokens: int = 0
     output_tokens: int = 0
+    raw_text: str | None = None
 
 
 class BaseAdapter(ABC):
@@ -26,6 +27,11 @@ class BaseAdapter(ABC):
 
     def __init__(self, model_name: str) -> None:
         self.model_name = model_name
+
+    @property
+    def result_key(self) -> str:
+        """Return the model identity used to isolate persisted evaluation results."""
+        return self.model_name
 
     @abstractmethod
     def generate(

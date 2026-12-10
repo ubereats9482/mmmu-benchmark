@@ -155,7 +155,7 @@ def run_evaluation(
         return {"dry_run": True, "cost_estimate": cost_info}
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    safe_model = sanitize_model_name(adapter.model_name)
+    safe_model = sanitize_model_name(adapter.result_key)
     jsonl_path = output_dir / f"results_{safe_model}_{split}.jsonl"
     summary_path = output_dir / f"summary_{safe_model}_{split}.json"
 
@@ -220,11 +220,13 @@ def run_evaluation(
                     "random_seed": random_seed,
                     "status": "success",
                     "attempts": attempts,
-                    "raw_response": resp.text,
+                    "raw_response": resp.raw_text if resp.raw_text is not None else resp.text,
                     "input_tokens": resp.input_tokens,
                     "output_tokens": resp.output_tokens,
                     "error": None,
                 }
+                if resp.raw_text is not None:
+                    record["normalized_response"] = resp.text
             except Exception as exc:
                 record = {
                     "id": item.id,
@@ -259,8 +261,11 @@ def run_evaluation(
         if item is None:
             continue
         if r.get("status") == "success" and isinstance(r.get("raw_response"), str):
+            response_text = r.get("normalized_response", r["raw_response"])
+            if not isinstance(response_text, str):
+                response_text = r["raw_response"]
             reparsed = evaluate_response(
-                r["raw_response"],
+                response_text,
                 item.question_type,
                 item.answer,
                 item.options,
