@@ -49,26 +49,18 @@ def _is_transient_checkpoint_error(exc: Exception, hub_error_type: type[Exceptio
     return cause is not None and _is_transient_checkpoint_error(cause, hub_error_type)
 
 
-def _normalize_muse_response(text: str) -> str:
-    """Keep Muse's final user-channel answer distinct from internal reasoning."""
+def _extract_muse_final_response(text: str) -> str | None:
+    """Return only Muse's user-channel content, excluding reasoning and tool calls."""
     messages = MUSE_ASSISTANT_MESSAGE_RE.findall(text)
     if not messages:
-        return text
+        return None
 
-    reasoning = [content.strip() for recipient, content in messages if recipient == "self"]
     final = [
         content.strip()
         for recipient, content in messages
         if recipient in (None, "", "user")
     ]
-    if final:
-        answer = "\n".join(final).strip()
-        if reasoning:
-            return f"<think>{' '.join(reasoning)}</think>\n{answer}"
-        return answer
-    if reasoning:
-        return f"<think>{' '.join(reasoning)}</think>"
-    return ""
+    return "\n".join(final).strip()
 
 
 class TransformersAdapter(BaseAdapter):
@@ -147,7 +139,9 @@ class TransformersAdapter(BaseAdapter):
         generated_ids = self._model.generate(**inputs, **generation_args)
         output_ids = generated_ids[:, input_length:]
         decoded = self._processor.batch_decode(output_ids, skip_special_tokens=False)[0]
-        text = _normalize_muse_response(decoded)
+        text = _extract_muse_final_response(decoded)
+        if text is None:
+            text = self._processor.batch_decode(output_ids, skip_special_tokens=True)[0]
         return ModelResponse(
             text=text,
             input_tokens=input_length,

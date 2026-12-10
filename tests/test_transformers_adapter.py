@@ -36,14 +36,19 @@ class FakeBatch(dict[str, Any]):
 
 
 class FakeProcessor:
-    def __init__(self, decoded_text: str | None = None) -> None:
+    def __init__(
+        self,
+        decoded_text: str | None = None,
+        plain_text: str = "Answer: B",
+    ) -> None:
         self.messages: list[dict[str, Any]] | None = None
         self.decoded_ids: FakeTensor | None = None
         self.decoded_text = decoded_text or (
             " to=self<|message|>considering (A)<|eom|>"
             "<|start|>assistant to=user<|message|>Answer: B<|eot|>"
         )
-        self.skip_special_tokens: bool | None = None
+        self.plain_text = plain_text
+        self.decode_options: list[bool] = []
 
     def apply_chat_template(self, messages: list[dict[str, Any]], **kwargs: Any) -> FakeBatch:
         self.messages = messages
@@ -51,8 +56,8 @@ class FakeProcessor:
 
     def batch_decode(self, token_ids: FakeTensor, *, skip_special_tokens: bool) -> list[str]:
         self.decoded_ids = token_ids
-        self.skip_special_tokens = skip_special_tokens
-        return [self.decoded_text]
+        self.decode_options.append(skip_special_tokens)
+        return [self.plain_text if skip_special_tokens else self.decoded_text]
 
 
 class FakeModel:
@@ -114,8 +119,8 @@ def test_transformers_adapter_keeps_interleaved_images_and_uses_shared_decoding(
         max_tokens=128,
     )
 
-    assert response.text == "<think>considering (A)</think>\nAnswer: B"
-    assert processor.skip_special_tokens is False
+    assert response.text == "Answer: B"
+    assert processor.decode_options == [False]
     assert response.input_tokens == 3
     assert response.output_tokens == 2
     assert [part["type"] for part in processor.messages[0]["content"]] == [
@@ -202,15 +207,13 @@ def test_transformers_provider_uses_runner_parsing_and_persistence(
         " to=self<|message|>considering (A)<|eom|>"
         "<|start|>assistant to=user<|message|>Answer: B<|eot|>"
     )
-    assert saved_records[0]["normalized_response"] == (
-        "<think>considering (A)</think>\nAnswer: B"
-    )
+    assert saved_records[0]["normalized_response"] == "Answer: B"
     assert saved_records[0]["status"] == "success"
     assert saved_records[0]["strict_parsing"] is True
     assert model.generation_args is not None
     assert model.generation_args["max_new_tokens"] == 2048
     assert model.generation_args["do_sample"] is False
-    assert processor.skip_special_tokens is False
+    assert processor.decode_options == [False]
 
 
 def test_muse_reasoning_channel_is_not_treated_as_final_answer(
@@ -244,7 +247,7 @@ def test_muse_reasoning_channel_is_not_treated_as_final_answer(
     assert saved_records[0]["raw_response"] == (
         " to=self<|message|>Answer: B<|eot|>"
     )
-    assert saved_records[0]["normalized_response"] == "<think>Answer: B</think>"
+    assert saved_records[0]["normalized_response"] == ""
 
     resumed_summary = run_evaluation(
         [item],
@@ -322,6 +325,21 @@ def test_non_transient_checkpoint_loading_error_is_not_retryable(
 
     assert error is not None
     assert type(error) is OSError
+
+
+def test_non_muse_models_skip_special_tokens_in_scoring_text(
+    monkeypatch: Any,
+) -> None:
+    processor = FakeProcessor("x<|im_end|>", plain_text="x")
+    model = FakeModel()
+    _install_fake_transformers(monkeypatch, model, processor)
+    adapter = TransformersAdapter("Qwen/Qwen2.5-VL-3B-Instruct")
+
+    response = adapter.generate([TextPart("Question")])
+
+    assert response.text == "x"
+    assert response.raw_text == "x<|im_end|>"
+    assert processor.decode_options == [False, True]
 
 
 def test_transformers_results_are_isolated_from_other_providers(
