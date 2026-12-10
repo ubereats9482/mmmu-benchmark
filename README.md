@@ -30,9 +30,10 @@ The local Transformers provider is optional. Install it separately when needed:
 uv pip install '.[transformers]'
 ```
 
-It uses PyTorch, Accelerate, and Transformers 5.15 or newer. The first non-dry
-run downloads the selected model checkpoint from Hugging Face Hub; the
-`meta-models/Muse-Glimmer-30B` checkpoint is about 59.6 GB. Ensure the machine
+It uses PyTorch, Accelerate, and Transformers 5.15 or newer with its vision
+dependencies. The first non-dry run downloads the selected model checkpoint
+from Hugging Face Hub; the `meta-models/Muse-Glimmer-30B` checkpoint is about
+59.6 GB. Ensure the machine
 has enough disk space and memory before starting inference. `--dry-run` does
 not load the model or download its weights.
 

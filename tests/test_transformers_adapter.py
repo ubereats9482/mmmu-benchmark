@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import sys
 from pathlib import Path
@@ -15,7 +16,7 @@ from mmmu_benchmark.adapters import TransformersAdapter
 from mmmu_benchmark.cli import build_adapter, parse_args
 from mmmu_benchmark.dataset import MMMUItem
 from mmmu_benchmark.prompt import ImagePart, TextPart
-from mmmu_benchmark.runner import run_evaluation
+from mmmu_benchmark.runner import run_evaluation, sanitize_model_name
 
 
 class FakeTensor:
@@ -35,9 +36,14 @@ class FakeBatch(dict[str, Any]):
 
 
 class FakeProcessor:
-    def __init__(self) -> None:
+    def __init__(self, decoded_text: str | None = None) -> None:
         self.messages: list[dict[str, Any]] | None = None
         self.decoded_ids: FakeTensor | None = None
+        self.decoded_text = decoded_text or (
+            " to=self<|message|>considering (A)<|eom|>"
+            "<|start|>assistant to=user<|message|>Answer: B<|eot|>"
+        )
+        self.skip_special_tokens: bool | None = None
 
     def apply_chat_template(self, messages: list[dict[str, Any]], **kwargs: Any) -> FakeBatch:
         self.messages = messages
@@ -45,8 +51,8 @@ class FakeProcessor:
 
     def batch_decode(self, token_ids: FakeTensor, *, skip_special_tokens: bool) -> list[str]:
         self.decoded_ids = token_ids
-        assert skip_special_tokens is True
-        return ["Answer: B"]
+        self.skip_special_tokens = skip_special_tokens
+        return [self.decoded_text]
 
 
 class FakeModel:
@@ -108,7 +114,8 @@ def test_transformers_adapter_keeps_interleaved_images_and_uses_shared_decoding(
         max_tokens=128,
     )
 
-    assert response.text == "Answer: B"
+    assert response.text == "<think>considering (A)</think>\nAnswer: B"
+    assert processor.skip_special_tokens is False
     assert response.input_tokens == 3
     assert response.output_tokens == 2
     assert [part["type"] for part in processor.messages[0]["content"]] == [
@@ -191,12 +198,177 @@ def test_transformers_provider_uses_runner_parsing_and_persistence(
 
     assert summary["metrics"]["overall"]["n_total"] == 1
     assert summary["metrics"]["overall"]["n_correct"] == 1
-    assert saved_records[0]["raw_response"] == "Answer: B"
+    assert saved_records[0]["raw_response"] == (
+        " to=self<|message|>considering (A)<|eom|>"
+        "<|start|>assistant to=user<|message|>Answer: B<|eot|>"
+    )
+    assert saved_records[0]["normalized_response"] == (
+        "<think>considering (A)</think>\nAnswer: B"
+    )
     assert saved_records[0]["status"] == "success"
     assert saved_records[0]["strict_parsing"] is True
     assert model.generation_args is not None
     assert model.generation_args["max_new_tokens"] == 2048
     assert model.generation_args["do_sample"] is False
+    assert processor.skip_special_tokens is False
+
+
+def test_muse_reasoning_channel_is_not_treated_as_final_answer(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    processor = FakeProcessor(
+        " to=self<|message|>Answer: B<|eot|>"
+    )
+    model = FakeModel()
+    _install_fake_transformers(monkeypatch, model, processor)
+    adapter = TransformersAdapter("meta-models/Muse-Glimmer-30B")
+    item = MMMUItem(
+        id="reasoning_only",
+        subject="Math",
+        discipline="Science",
+        question_type="multiple-choice",
+        question="Which answer is correct?",
+        options=["First", "Second"],
+        answer="B",
+        images=[],
+    )
+
+    summary = run_evaluation([item], adapter, output_dir=tmp_path, strict_parsing=True)
+    saved_records = [
+        json.loads(line)
+        for line in Path(summary["results_jsonl"]).read_text(encoding="utf-8").splitlines()
+    ]
+
+    assert summary["metrics"]["overall"]["n_correct"] == 0
+    assert summary["metrics"]["overall"]["parse_failure_count"] == 1
+    assert saved_records[0]["raw_response"] == (
+        " to=self<|message|>Answer: B<|eot|>"
+    )
+    assert saved_records[0]["normalized_response"] == "<think>Answer: B</think>"
+
+    resumed_summary = run_evaluation(
+        [item],
+        adapter,
+        output_dir=tmp_path,
+        strict_parsing=True,
+        resume=True,
+    )
+    assert resumed_summary["metrics"]["overall"]["n_correct"] == 0
+
+
+def test_transient_checkpoint_loading_error_uses_runner_retry(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    processor = FakeProcessor()
+    model = FakeModel()
+    calls = _install_fake_transformers(monkeypatch, model, processor)
+    original_loader = sys.modules["transformers"].AutoProcessor.from_pretrained
+    failures_remaining = 1
+
+    def flaky_loader(
+        cls: type, model_name: str, **kwargs: Any
+    ) -> FakeProcessor:
+        nonlocal failures_remaining
+        if failures_remaining:
+            failures_remaining -= 1
+            raise OSError(errno.EHOSTUNREACH, "temporary connection failure")
+        return original_loader(model_name, **kwargs)
+
+    sys.modules["transformers"].AutoProcessor.from_pretrained = classmethod(flaky_loader)
+    adapter = TransformersAdapter("meta-models/Muse-Glimmer-30B")
+    item = MMMUItem(
+        id="retry_checkpoint",
+        subject="Math",
+        discipline="Science",
+        question_type="multiple-choice",
+        question="Which answer is correct?",
+        options=["First", "Second"],
+        answer="B",
+        images=[],
+    )
+
+    summary = run_evaluation(
+        [item],
+        adapter,
+        output_dir=tmp_path,
+        strict_parsing=True,
+        sleep_fn=lambda _: None,
+    )
+
+    assert summary["metrics"]["overall"]["n_correct"] == 1
+    record = json.loads(Path(summary["results_jsonl"]).read_text(encoding="utf-8"))
+    assert record["attempts"] == 2
+    assert len(calls["processor"]) == 1
+
+
+def test_non_transient_checkpoint_loading_error_is_not_retryable(
+    monkeypatch: Any,
+) -> None:
+    processor = FakeProcessor()
+    model = FakeModel()
+    _install_fake_transformers(monkeypatch, model, processor)
+
+    def broken_loader(cls: type, model_name: str, **kwargs: Any) -> FakeProcessor:
+        raise OSError("invalid processor configuration")
+
+    sys.modules["transformers"].AutoProcessor.from_pretrained = classmethod(broken_loader)
+    adapter = TransformersAdapter("meta-models/Muse-Glimmer-30B")
+
+    error: OSError | None = None
+    try:
+        adapter.generate([])
+    except OSError as exc:
+        error = exc
+
+    assert error is not None
+    assert type(error) is OSError
+
+
+def test_transformers_results_are_isolated_from_other_providers(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    processor = FakeProcessor()
+    model = FakeModel()
+    _install_fake_transformers(monkeypatch, model, processor)
+    adapter = TransformersAdapter("meta-models/Muse-Glimmer-30B")
+    item = MMMUItem(
+        id="provider_scope",
+        subject="Math",
+        discipline="Science",
+        question_type="multiple-choice",
+        question="Which answer is correct?",
+        options=["First", "Second"],
+        answer="B",
+        images=[],
+    )
+    other_provider_path = tmp_path / (
+        f"results_{sanitize_model_name(adapter.model_name)}_validation.jsonl"
+    )
+    other_provider_path.write_text(
+        json.dumps(
+            {
+                "id": item.id,
+                "model": adapter.model_name,
+                "subject": item.subject,
+                "discipline": item.discipline,
+                "question_type": item.question_type,
+                "gold_answer": item.answer,
+                "predicted_answer": "B",
+                "is_correct": True,
+                "parse_failed": False,
+                "is_fallback": False,
+                "status": "success",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    summary = run_evaluation([item], adapter, output_dir=tmp_path, strict_parsing=True)
+
+    assert summary["metrics"]["overall"]["n_total"] == 1
+    assert summary["metrics"]["overall"]["n_correct"] == 1
+    assert summary["results_jsonl"] != str(other_provider_path)
 
 
 def test_cli_accepts_transformers_provider() -> None:
