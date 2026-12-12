@@ -76,6 +76,13 @@ def _install_fake_transformers(
     monkeypatch: Any, model: FakeModel, processor: FakeProcessor
 ) -> dict[str, list[tuple[str, dict[str, Any]]]]:
     calls: dict[str, list[tuple[str, dict[str, Any]]]] = {"model": [], "processor": []}
+    import huggingface_hub
+
+    monkeypatch.setattr(
+        huggingface_hub.HfApi,
+        "model_info",
+        lambda *args, **kwargs: SimpleNamespace(sha="resolved-commit"),
+    )
 
     class FakeLoader:
         @classmethod
@@ -326,6 +333,32 @@ def test_non_transient_checkpoint_loading_error_is_not_retryable(
 
     assert error is not None
     assert "invalid processor configuration" in str(error)
+
+
+def test_checkpoint_identity_outage_fails_before_inference(monkeypatch: Any) -> None:
+    import huggingface_hub
+
+    processor = FakeProcessor()
+    model = FakeModel()
+    _install_fake_transformers(monkeypatch, model, processor)
+    monkeypatch.setattr(
+        huggingface_hub.HfApi,
+        "model_info",
+        lambda *args, **kwargs: (_ for _ in ()).throw(OSError("hub unavailable")),
+    )
+
+    def broken_loader(cls: type, model_name: str, **kwargs: Any) -> FakeProcessor:
+        raise OSError("invalid processor configuration")
+
+    sys.modules["transformers"].AutoProcessor.from_pretrained = classmethod(broken_loader)
+    adapter = TransformersAdapter("meta-models/Muse-Glimmer-30B")
+
+    try:
+        adapter.resolve_checkpoint_identity()
+    except RunWideInitializationError as exc:
+        assert "Cannot resolve Transformers checkpoint identity" in str(exc)
+    else:
+        raise AssertionError("Metadata and model resolution failure must stop the run")
 
 
 def test_non_muse_models_skip_special_tokens_in_scoring_text(

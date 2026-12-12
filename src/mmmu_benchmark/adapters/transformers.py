@@ -118,9 +118,21 @@ class TransformersAdapter(BaseAdapter):
                 resolved = str(commit_hash)
                 self._resolved_revision = resolved
                 return resolved
-        except Exception:
-            pass
-        return self.revision
+        except Exception as metadata_exc:
+            try:
+                self._load_model()
+                resolved = self.checkpoint_revision
+                if resolved != self.revision:
+                    return resolved
+            except Exception as load_exc:
+                raise RunWideInitializationError(
+                    "Cannot resolve Transformers checkpoint identity "
+                    f"for {self.model_name}: {metadata_exc}"
+                ) from load_exc
+        raise RunWideInitializationError(
+            "Cannot resolve Transformers checkpoint identity "
+            f"for {self.model_name}"
+        )
 
     def _load_model(self) -> None:
         if self._model is not None and self._processor is not None:

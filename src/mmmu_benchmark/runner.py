@@ -197,17 +197,6 @@ def run_evaluation(
         return {"dry_run": True, "cost_estimate": cost_info}
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    provider = getattr(adapter, "provider", "unknown")
-    identity_name = (
-        adapter.result_key
-        if provider == "unknown"
-        else f"{provider}:{adapter.result_key}"
-    )
-    safe_model = sanitize_model_name(identity_name)
-    jsonl_path = output_dir / f"results_{safe_model}_{split}.jsonl"
-    summary_path = output_dir / f"summary_{safe_model}_{split}.json"
-    lock_path = output_dir / f".{jsonl_path.name}.lock"
-
     inference_identity = {
         "provider": getattr(adapter, "provider", "unknown"),
         "model": adapter.model_name,
@@ -216,21 +205,33 @@ def run_evaluation(
         "top_p": 1.0,
         "max_tokens": max_tokens,
     }
+    resolver = getattr(adapter, "resolve_checkpoint_identity", None)
+    if callable(resolver):
+        resolved_revision = resolver()
+        if resolved_revision is not None:
+            inference_identity["checkpoint_revision"] = str(resolved_revision)
+
+    provider = inference_identity["provider"]
+    identity_name = (
+        adapter.result_key
+        if provider == "unknown"
+        else f"{provider}:{adapter.result_key}"
+    )
+    if provider == "transformers" and inference_identity["checkpoint_revision"]:
+        identity_name = (
+            f"{identity_name}:checkpoint:"
+            f"{inference_identity['checkpoint_revision']}"
+        )
+    safe_model = sanitize_model_name(identity_name)
+    jsonl_path = output_dir / f"results_{safe_model}_{split}.jsonl"
+    summary_path = output_dir / f"summary_{safe_model}_{split}.json"
+    lock_path = output_dir / f".{jsonl_path.name}.lock"
     current_run_ids: set[str] = set()
 
     with lock_path.open("a+b") as lock_file:
         fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
         # A summary is never authoritative for a partially rewritten JSONL.
         summary_path.unlink(missing_ok=True)
-
-        resolver = getattr(adapter, "resolve_checkpoint_identity", None)
-        if callable(resolver):
-            try:
-                resolved_revision = resolver()
-            except RetryableAPIError:
-                resolved_revision = inference_identity["checkpoint_revision"]
-            if resolved_revision is not None:
-                inference_identity["checkpoint_revision"] = str(resolved_revision)
 
         existing_records = (
             load_jsonl_records(jsonl_path, recover_trailing=True) if resume else []
@@ -292,14 +293,6 @@ def run_evaluation(
                         max_tokens=max_tokens,
                         sleep_fn=sleep_fn,
                     )
-                    resolver = getattr(adapter, "resolve_checkpoint_identity", None)
-                    if callable(resolver):
-                        try:
-                            resolved_revision = resolver()
-                        except RetryableAPIError:
-                            resolved_revision = None
-                        if resolved_revision is not None:
-                            inference_identity["checkpoint_revision"] = str(resolved_revision)
                     parsed = evaluate_response(
                         resp.text,
                         item.question_type,

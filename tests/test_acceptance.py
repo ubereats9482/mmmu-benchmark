@@ -371,6 +371,39 @@ def test_distinct_model_names_do_not_collide_on_resume(tmp_path: Path) -> None:
     assert res2["metrics"]["overall"]["n_correct"] == 0
 
 
+def test_transformers_checkpoint_revisions_use_separate_result_files(
+    tmp_path: Path,
+) -> None:
+    item = _make_item("q_checkpoint", answer="A")
+
+    class CheckpointAdapter(MockAdapter):
+        def __init__(self, revision: str) -> None:
+            super().__init__({"q_checkpoint": [r"\boxed{A}"]})
+            self.provider = "transformers"
+            self.checkpoint_revision = revision
+
+        def resolve_checkpoint_identity(self) -> str:
+            return self.checkpoint_revision
+
+    adapter_a = CheckpointAdapter("commit-a")
+    adapter_b = CheckpointAdapter("commit-b")
+
+    result_a = run_evaluation(
+        [item],
+        adapter_a,
+        output_dir=tmp_path,
+        resume=False,
+    )
+    result_b = run_evaluation(
+        [item],
+        adapter_b,
+        output_dir=tmp_path,
+        resume=False,
+    )
+
+    assert result_a["results_jsonl"] != result_b["results_jsonl"]
+
+
 def test_append_adds_missing_newline_separator(tmp_path: Path) -> None:
     """Appending to a valid JSONL lacking a trailing newline inserts a separator."""
     items = [_make_item("q_0", answer="A"), _make_item("q_1", answer="A")]
