@@ -13,6 +13,7 @@ from mmmu_benchmark.adapters.base import (
     GeminiSafetyError,
     ModelResponse,
     RetryableAPIError,
+    RunWideInitializationError,
 )
 from mmmu_benchmark.dataset import ALL_SUBJECTS, SUBJECT_TO_DISCIPLINE, MMMUItem, stratified_sample
 from mmmu_benchmark.metrics import compute_metrics
@@ -677,6 +678,65 @@ def test_no_resume_removes_old_summary(tmp_path: Path) -> None:
     assert old_summary.exists()
     assert json.loads(old_summary.read_text())["metrics"]["overall"]["n_total"] == 1
     assert summary["metrics"]["overall"]["n_correct"] == 1
+
+
+def test_checkpoint_resolution_retries_transient_failure(tmp_path: Path) -> None:
+    item = _make_item("q_resolve", answer="A")
+
+    class ResolvingAdapter(MockAdapter):
+        def __init__(self) -> None:
+            super().__init__({"q_resolve": [r"\boxed{A}"]})
+            self.provider = "transformers"
+            self.checkpoint_revision = "main"
+            self.resolution_attempts = 0
+
+        def resolve_checkpoint_identity(self) -> str:
+            self.resolution_attempts += 1
+            if self.resolution_attempts == 1:
+                raise RetryableAPIError("hub transient")
+            return "resolved-commit"
+
+    adapter = ResolvingAdapter()
+    summary = run_evaluation(
+        [item],
+        adapter,
+        output_dir=tmp_path,
+        max_retries=3,
+        sleep_fn=lambda _: None,
+    )
+
+    assert adapter.resolution_attempts == 2
+    assert summary["metrics"]["overall"]["n_correct"] == 1
+
+
+def test_checkpoint_resolution_exhausts_retries(tmp_path: Path) -> None:
+    item = _make_item("q_resolve_fail", answer="A")
+
+    class ResolvingAdapter(MockAdapter):
+        def __init__(self) -> None:
+            super().__init__({"q_resolve_fail": [r"\boxed{A}"]})
+            self.provider = "transformers"
+            self.checkpoint_revision = "main"
+            self.resolution_attempts = 0
+
+        def resolve_checkpoint_identity(self) -> str:
+            self.resolution_attempts += 1
+            raise RetryableAPIError("hub transient")
+
+    adapter = ResolvingAdapter()
+    try:
+        run_evaluation(
+            [item],
+            adapter,
+            output_dir=tmp_path,
+            max_retries=3,
+            sleep_fn=lambda _: None,
+        )
+    except RunWideInitializationError:
+        pass
+    else:
+        raise AssertionError("Exhausted checkpoint resolution must fail closed")
+    assert adapter.resolution_attempts == 4
 
 
 def test_gemini_safety_is_api_error_without_fallback(tmp_path: Path) -> None:

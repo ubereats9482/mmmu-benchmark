@@ -124,6 +124,8 @@ class TransformersAdapter(BaseAdapter):
                 resolved = self.checkpoint_revision
                 if resolved != self.revision:
                     return resolved
+            except RetryableAPIError:
+                raise
             except Exception as load_exc:
                 raise RunWideInitializationError(
                     "Cannot resolve Transformers checkpoint identity "

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import os
@@ -24,6 +23,31 @@ from mmmu_benchmark.dataset import MMMUItem
 from mmmu_benchmark.metrics import compute_metrics, deduplicate_records
 from mmmu_benchmark.parser import evaluate_response
 from mmmu_benchmark.prompt import build_prompt_parts, build_prompt_text
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None  # type: ignore[assignment]
+
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None  # type: ignore[assignment]
+
+
+def _lock_exclusive(file_obj: Any) -> None:
+    if fcntl is not None:
+        fcntl.flock(file_obj.fileno(), fcntl.LOCK_EX)
+        return
+    if msvcrt is not None:
+        file_obj.seek(0)
+        if file_obj.read(1) == b"":
+            file_obj.write(b"\0")
+            file_obj.flush()
+        file_obj.seek(0)
+        msvcrt.locking(file_obj.fileno(), msvcrt.LK_LOCK, 1)
+
+
 
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_BASE_DELAY = 2.0
@@ -206,8 +230,27 @@ def run_evaluation(
         "max_tokens": max_tokens,
     }
     resolver = getattr(adapter, "resolve_checkpoint_identity", None)
-    if callable(resolver):
-        resolved_revision = resolver()
+    if callable(resolver) and inference_identity["provider"] == "transformers":
+        resolved_revision: str | None = None
+        last_resolution_error: Exception | None = None
+        for resolution_attempt in range(1 + max_retries):
+            try:
+                resolved_revision = resolver()
+                break
+            except RetryableAPIError as exc:
+                last_resolution_error = exc
+                if resolution_attempt < max_retries:
+                    jitter = random.uniform(0.0, 0.5)
+                    sleep_fn(base_delay * (2**resolution_attempt) + jitter)
+        if resolved_revision is None:
+            if last_resolution_error is not None:
+                raise RunWideInitializationError(
+                    "Cannot resolve checkpoint identity after "
+                    f"{1 + max_retries} attempts: {last_resolution_error}"
+                ) from last_resolution_error
+            raise RunWideInitializationError(
+                "Cannot resolve checkpoint identity"
+            )
         if resolved_revision is not None:
             inference_identity["checkpoint_revision"] = str(resolved_revision)
 
@@ -229,7 +272,7 @@ def run_evaluation(
     current_run_ids: set[str] = set()
 
     with lock_path.open("a+b") as lock_file:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        _lock_exclusive(lock_file)
         # A summary is never authoritative for a partially rewritten JSONL.
         summary_path.unlink(missing_ok=True)
 
