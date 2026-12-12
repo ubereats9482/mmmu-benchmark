@@ -666,6 +666,45 @@ def test_gemini_safety_is_api_error_without_fallback(tmp_path: Path) -> None:
     assert overall["n_correct"] == 0
 
 
+def test_checkpoint_identity_resolution_keeps_current_run_api_errors(tmp_path: Path) -> None:
+    items = [
+        _make_item("checkpoint_error", answer="A"),
+        _make_item("checkpoint_success", answer="A"),
+    ]
+
+    class ResolvingAdapter(MockAdapter):
+        def __init__(self) -> None:
+            super().__init__(
+                {
+                    "checkpoint_error": [RetryableAPIError("503")] * 4,
+                    "checkpoint_success": [r"\boxed{A}"],
+                }
+            )
+            self.provider = "transformers"
+            self.checkpoint_revision = "main"
+            self.resolution_calls = 0
+
+        def resolve_checkpoint_identity(self) -> str:
+            self.resolution_calls += 1
+            if self.resolution_calls == 1:
+                return "main"
+            return "resolved-commit"
+
+    adapter = ResolvingAdapter()
+    summary = run_evaluation(
+        items,
+        adapter,
+        output_dir=tmp_path,
+        max_retries=3,
+        sleep_fn=lambda _: None,
+    )
+
+    overall = summary["metrics"]["overall"]
+    assert overall["n_total"] == 2
+    assert overall["n_correct"] == 1
+    assert overall["api_error_count"] == 1
+
+
 @pytest.mark.parametrize(
     "extra",
     [

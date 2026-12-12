@@ -111,6 +111,7 @@ class TransformersAdapter(BaseAdapter):
             info = HfApi().model_info(
                 repo_id=self.model_name,
                 revision=self.revision,
+                timeout=10.0,
             )
             commit_hash = getattr(info, "sha", None)
             if commit_hash:

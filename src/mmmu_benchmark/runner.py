@@ -216,6 +216,7 @@ def run_evaluation(
         "top_p": 1.0,
         "max_tokens": max_tokens,
     }
+    current_run_ids: set[str] = set()
 
     with lock_path.open("a+b") as lock_file:
         fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
@@ -280,6 +281,7 @@ def run_evaluation(
                     bf.write(b"\n")
         with jsonl_path.open(mode, encoding="utf-8") as f:
             for item in tqdm(pending_items, desc=f"Eval {adapter.model_name}", unit="q"):
+                current_run_ids.add(str(item.id))
                 attempts = 1
                 try:
                     resp, attempts = call_with_retry(
@@ -366,6 +368,12 @@ def run_evaluation(
         item_by_id = {item.id: item for item in items}
         scoped_records: list[dict[str, Any]] = []
         for r in all_records:
+            rid = str(r["id"])
+            if rid in current_run_ids:
+                item = item_by_id.get(rid)
+                if item is not None:
+                    scoped_records.append(r)
+                continue
             if r.get("model") not in (None, adapter.model_name):
                 continue
             if r.get("provider") not in (None, inference_identity["provider"]):
@@ -378,7 +386,6 @@ def run_evaluation(
                     continue
             if r.get("strict_parsing") not in (None, strict_parsing):
                 continue
-            rid = str(r["id"])
             item = item_by_id.get(rid)
             if item is None:
                 continue

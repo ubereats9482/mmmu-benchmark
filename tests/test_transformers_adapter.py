@@ -406,13 +406,20 @@ def test_transformers_resolved_checkpoint_identity_is_stable(
     model = FakeModel()
     model.config = SimpleNamespace(_commit_hash="resolved-commit")  # type: ignore[attr-defined]
     _install_fake_transformers(monkeypatch, model, processor)
+    received: dict[str, Any] = {}
+
+    def model_info(*args: Any, **kwargs: Any) -> SimpleNamespace:
+        received.update(kwargs)
+        return SimpleNamespace(sha="resolved-commit")
+
     monkeypatch.setattr(
         huggingface_hub.HfApi,
         "model_info",
-        lambda *args, **kwargs: SimpleNamespace(sha="resolved-commit"),
+        model_info,
     )
     adapter = TransformersAdapter("meta-models/Muse-Glimmer-30B")
 
     assert adapter.checkpoint_revision == "main"
     assert adapter.resolve_checkpoint_identity() == "resolved-commit"
     assert adapter.checkpoint_revision == "resolved-commit"
+    assert received["timeout"] == 10.0
