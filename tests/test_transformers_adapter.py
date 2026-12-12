@@ -6,13 +6,14 @@ import errno
 import json
 import sys
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 from PIL import Image
 
 from mmmu_benchmark import cli
 from mmmu_benchmark.adapters import TransformersAdapter
+from mmmu_benchmark.adapters.base import RunWideInitializationError
 from mmmu_benchmark.cli import build_adapter, parse_args
 from mmmu_benchmark.dataset import MMMUItem
 from mmmu_benchmark.prompt import ImagePart, TextPart
@@ -75,6 +76,13 @@ def _install_fake_transformers(
     monkeypatch: Any, model: FakeModel, processor: FakeProcessor
 ) -> dict[str, list[tuple[str, dict[str, Any]]]]:
     calls: dict[str, list[tuple[str, dict[str, Any]]]] = {"model": [], "processor": []}
+    import huggingface_hub
+
+    monkeypatch.setattr(
+        huggingface_hub.HfApi,
+        "model_info",
+        lambda *args, **kwargs: SimpleNamespace(sha="resolved-commit"),
+    )
 
     class FakeLoader:
         @classmethod
@@ -317,14 +325,40 @@ def test_non_transient_checkpoint_loading_error_is_not_retryable(
     sys.modules["transformers"].AutoProcessor.from_pretrained = classmethod(broken_loader)
     adapter = TransformersAdapter("meta-models/Muse-Glimmer-30B")
 
-    error: OSError | None = None
+    error: Exception | None = None
     try:
         adapter.generate([])
-    except OSError as exc:
+    except RunWideInitializationError as exc:
         error = exc
 
     assert error is not None
-    assert type(error) is OSError
+    assert "invalid processor configuration" in str(error)
+
+
+def test_checkpoint_identity_outage_fails_before_inference(monkeypatch: Any) -> None:
+    import huggingface_hub
+
+    processor = FakeProcessor()
+    model = FakeModel()
+    _install_fake_transformers(monkeypatch, model, processor)
+    monkeypatch.setattr(
+        huggingface_hub.HfApi,
+        "model_info",
+        lambda *args, **kwargs: (_ for _ in ()).throw(OSError("hub unavailable")),
+    )
+
+    def broken_loader(cls: type, model_name: str, **kwargs: Any) -> FakeProcessor:
+        raise OSError("invalid processor configuration")
+
+    sys.modules["transformers"].AutoProcessor.from_pretrained = classmethod(broken_loader)
+    adapter = TransformersAdapter("meta-models/Muse-Glimmer-30B")
+
+    try:
+        adapter.resolve_checkpoint_identity()
+    except RunWideInitializationError as exc:
+        assert "Cannot resolve Transformers checkpoint identity" in str(exc)
+    else:
+        raise AssertionError("Metadata and model resolution failure must stop the run")
 
 
 def test_non_muse_models_skip_special_tokens_in_scoring_text(
@@ -394,3 +428,31 @@ def test_cli_accepts_transformers_provider() -> None:
 
     assert args.provider == "transformers"
     assert isinstance(build_adapter(args.provider, args.model), TransformersAdapter)
+
+
+def test_transformers_resolved_checkpoint_identity_is_stable(
+    monkeypatch: Any,
+) -> None:
+    import huggingface_hub
+
+    processor = FakeProcessor()
+    model = FakeModel()
+    model.config = SimpleNamespace(_commit_hash="resolved-commit")  # type: ignore[attr-defined]
+    _install_fake_transformers(monkeypatch, model, processor)
+    received: dict[str, Any] = {}
+
+    def model_info(*args: Any, **kwargs: Any) -> SimpleNamespace:
+        received.update(kwargs)
+        return SimpleNamespace(sha="resolved-commit")
+
+    monkeypatch.setattr(
+        huggingface_hub.HfApi,
+        "model_info",
+        model_info,
+    )
+    adapter = TransformersAdapter("meta-models/Muse-Glimmer-30B")
+
+    assert adapter.checkpoint_revision == "main"
+    assert adapter.resolve_checkpoint_identity() == "resolved-commit"
+    assert adapter.checkpoint_revision == "resolved-commit"
+    assert received["timeout"] == 10.0

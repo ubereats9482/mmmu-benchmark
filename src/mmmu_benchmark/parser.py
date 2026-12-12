@@ -119,7 +119,7 @@ def extract_mcq_choice(text: str, candidates: list[str], options: list[str]) -> 
     # 5. Standalone uppercase candidate letter bounded by whitespace or punctuation
     standalone_matches = re.findall(r"(?<![A-Za-z0-9])([A-Z])(?![A-Za-z0-9])", tail)
     for match in reversed(standalone_matches):
-        if match in candidate_set and match != "I":
+        if match in candidate_set:
             return match
 
     return None

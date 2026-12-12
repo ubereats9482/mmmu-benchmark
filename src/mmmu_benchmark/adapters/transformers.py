@@ -9,7 +9,12 @@ from typing import Any
 
 import httpx
 
-from mmmu_benchmark.adapters.base import BaseAdapter, ModelResponse, RetryableAPIError
+from mmmu_benchmark.adapters.base import (
+    BaseAdapter,
+    ModelResponse,
+    RetryableAPIError,
+    RunWideInitializationError,
+)
 from mmmu_benchmark.prompt import ImagePart, PromptPart, TextPart
 
 RETRYABLE_HUB_HTTP_CODES = {429, 500, 502, 503, 504}
@@ -66,39 +71,106 @@ def _extract_muse_final_response(text: str) -> str | None:
 class TransformersAdapter(BaseAdapter):
     """Run image-text-to-text models through the Transformers API."""
 
-    def __init__(self, model_name: str) -> None:
+    def __init__(self, model_name: str, revision: str = "main") -> None:
         super().__init__(model_name)
+        self.provider = "transformers"
+        self.revision = revision
+        self._resolved_revision: str | None = None
         self._model: Any | None = None
         self._processor: Any | None = None
+        self._initialization_error: Exception | None = None
 
     @property
     def result_key(self) -> str:
-        return f"transformers:{self.model_name}"
+        return self.model_name
+
+    @property
+    def checkpoint_revision(self) -> str:
+        if self._resolved_revision is not None:
+            return self._resolved_revision
+        if self._model is not None:
+            config = getattr(self._model, "config", None)
+            commit_hash = getattr(config, "_commit_hash", None)
+            if commit_hash:
+                resolved = str(commit_hash)
+                self._resolved_revision = resolved
+                return resolved
+        return self.revision
+
+    def resolve_checkpoint_identity(self) -> str:
+        """Resolve a stable commit identity without loading model weights."""
+        if len(self.revision) >= 7 and re.fullmatch(r"[0-9a-fA-F]+", self.revision):
+            resolved = self.revision
+            self._resolved_revision = resolved
+            return resolved
+        if self._model is not None:
+            return self.checkpoint_revision
+        try:
+            from huggingface_hub import HfApi
+
+            info = HfApi().model_info(
+                repo_id=self.model_name,
+                revision=self.revision,
+                timeout=10.0,
+            )
+            commit_hash = getattr(info, "sha", None)
+            if commit_hash:
+                resolved = str(commit_hash)
+                self._resolved_revision = resolved
+                return resolved
+        except Exception as metadata_exc:
+            try:
+                self._load_model()
+                resolved = self.checkpoint_revision
+                if resolved != self.revision:
+                    return resolved
+            except RetryableAPIError:
+                raise
+            except Exception as load_exc:
+                raise RunWideInitializationError(
+                    "Cannot resolve Transformers checkpoint identity "
+                    f"for {self.model_name}: {metadata_exc}"
+                ) from load_exc
+        raise RunWideInitializationError(
+            "Cannot resolve Transformers checkpoint identity "
+            f"for {self.model_name}"
+        )
 
     def _load_model(self) -> None:
         if self._model is not None and self._processor is not None:
             return
+        if self._initialization_error is not None:
+            raise RunWideInitializationError(
+                str(self._initialization_error)
+            ) from self._initialization_error
 
         try:
             from huggingface_hub.errors import HfHubHTTPError
             from transformers import AutoModelForMultimodalLM, AutoProcessor
         except ImportError as exc:
-            raise ImportError(
+            init_error = (
                 "The Transformers provider requires PyTorch and Transformers >=5.15.0. "
                 "Install them with `pip install 'mmmu-benchmark[transformers]'`."
-            ) from exc
+            )
+            self._initialization_error = ImportError(init_error)
+            raise RunWideInitializationError(init_error) from exc
 
         try:
-            self._processor = AutoProcessor.from_pretrained(self.model_name)
+            load_kwargs = {} if self.revision == "main" else {"revision": self.revision}
+            self._processor = AutoProcessor.from_pretrained(self.model_name, **load_kwargs)
             self._model = AutoModelForMultimodalLM.from_pretrained(
                 self.model_name,
                 dtype="auto",
                 device_map="auto",
+                **load_kwargs,
             )
-        except (OSError, httpx.HTTPError, HfHubHTTPError) as exc:
+        except Exception as exc:
             if _is_transient_checkpoint_error(exc, HfHubHTTPError):
                 raise RetryableAPIError(f"Transient Hugging Face loading error: {exc}") from exc
-            raise
+            self._initialization_error = exc
+            raise RunWideInitializationError(
+                f"Transformers initialization failed for {self.model_name}: {exc}"
+            ) from exc
 
     def generate(
         self,

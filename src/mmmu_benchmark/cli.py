@@ -14,11 +14,38 @@ from mmmu_benchmark.adapters import (
     OllamaAdapter,
     TransformersAdapter,
 )
+from mmmu_benchmark.adapters.base import RunWideInitializationError
 from mmmu_benchmark.dataset import load_mmmu_dataset, stratified_sample
 from mmmu_benchmark.runner import DEFAULT_MAX_RETRIES, run_evaluation
 
 
-def build_adapter(provider: str, model: str) -> BaseAdapter:
+def non_negative_int(value: str) -> int:
+    parsed = int(value)
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("must be >= 0")
+    return parsed
+
+
+def positive_int(value: str) -> int:
+    parsed = int(value)
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("must be > 0")
+    return parsed
+
+
+def non_negative_float(value: str) -> float:
+    parsed = float(value)
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("must be >= 0")
+    return parsed
+
+
+def build_adapter(
+    provider: str,
+    model: str,
+    *,
+    checkpoint_revision: str = "main",
+) -> BaseAdapter:
     """Instantiate the requested model adapter."""
     prov = provider.strip().lower()
     if prov == "gemini":
@@ -26,7 +53,7 @@ def build_adapter(provider: str, model: str) -> BaseAdapter:
     if prov == "ollama":
         return OllamaAdapter(model_name=model)
     if prov == "transformers":
-        return TransformersAdapter(model_name=model)
+        return TransformersAdapter(model_name=model, revision=checkpoint_revision)
     raise ValueError(
         f"Unsupported provider: {provider}. Choose 'gemini', 'ollama', or 'transformers'."
     )
@@ -55,24 +82,29 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--sample-size",
-        type=int,
+        type=positive_int,
         default=60,
         help="Number of items for --smoke-test (default: 60)",
     )
     parser.add_argument(
         "--limit",
-        type=int,
+        type=non_negative_int,
         default=None,
         help="Optional hard limit on number of items (applied after sampling)",
     )
     parser.add_argument("--strict-parsing", action="store_true", help="Disable MCQ random fallback")
-    parser.add_argument("--max-retries", type=int, default=DEFAULT_MAX_RETRIES)
+    parser.add_argument("--max-retries", type=non_negative_int, default=DEFAULT_MAX_RETRIES)
     parser.add_argument("--random-seed", type=int, default=42)
-    parser.add_argument("--max-tokens", type=int, default=8192)
+    parser.add_argument("--max-tokens", type=positive_int, default=8192)
+    parser.add_argument(
+        "--checkpoint-revision",
+        default="main",
+        help="Transformers checkpoint revision (branch, tag, or commit)",
+    )
     parser.add_argument("--output-dir", type=Path, default=Path("results"))
     parser.add_argument("--no-resume", action="store_true", help="Overwrite existing JSONL results")
     parser.add_argument("--dry-run", action="store_true", help="Estimate tokens and cost only")
-    parser.add_argument("--max-budget-usd", type=float, default=None)
+    parser.add_argument("--max-budget-usd", type=non_negative_float, default=None)
     return parser.parse_args(argv)
 
 
@@ -86,20 +118,28 @@ def main(argv: list[str] | None = None) -> int:
     if args.limit is not None:
         items = items[: args.limit]
 
-    adapter = build_adapter(args.provider, args.model)
-    result = run_evaluation(
-        items,
-        adapter,
-        split=args.split,
-        output_dir=args.output_dir,
-        strict_parsing=args.strict_parsing,
-        max_retries=args.max_retries,
-        random_seed=args.random_seed,
-        max_tokens=args.max_tokens,
-        resume=not args.no_resume,
-        dry_run=args.dry_run,
-        max_budget_usd=args.max_budget_usd,
+    adapter = build_adapter(
+        args.provider,
+        args.model,
+        checkpoint_revision=args.checkpoint_revision,
     )
+    try:
+        result = run_evaluation(
+            items,
+            adapter,
+            split=args.split,
+            output_dir=args.output_dir,
+            strict_parsing=args.strict_parsing,
+            max_retries=args.max_retries,
+            random_seed=args.random_seed,
+            max_tokens=args.max_tokens,
+            resume=not args.no_resume,
+            dry_run=args.dry_run,
+            max_budget_usd=args.max_budget_usd,
+        )
+    except RunWideInitializationError as exc:
+        print(json.dumps({"run_error": str(exc)}, indent=2, ensure_ascii=False))
+        return 1
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return 0
 
