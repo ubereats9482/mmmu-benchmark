@@ -75,6 +75,7 @@ class TransformersAdapter(BaseAdapter):
         super().__init__(model_name)
         self.provider = "transformers"
         self.revision = revision
+        self._resolved_revision: str | None = None
         self._model: Any | None = None
         self._processor: Any | None = None
         self._initialization_error: Exception | None = None
@@ -85,11 +86,39 @@ class TransformersAdapter(BaseAdapter):
 
     @property
     def checkpoint_revision(self) -> str:
+        if self._resolved_revision is not None:
+            return self._resolved_revision
         if self._model is not None:
             config = getattr(self._model, "config", None)
             commit_hash = getattr(config, "_commit_hash", None)
             if commit_hash:
-                return str(commit_hash)
+                resolved = str(commit_hash)
+                self._resolved_revision = resolved
+                return resolved
+        return self.revision
+
+    def resolve_checkpoint_identity(self) -> str:
+        """Resolve a stable commit identity without loading model weights."""
+        if len(self.revision) >= 7 and re.fullmatch(r"[0-9a-fA-F]+", self.revision):
+            resolved = self.revision
+            self._resolved_revision = resolved
+            return resolved
+        if self._model is not None:
+            return self.checkpoint_revision
+        try:
+            from huggingface_hub import HfApi
+
+            info = HfApi().model_info(
+                repo_id=self.model_name,
+                revision=self.revision,
+            )
+            commit_hash = getattr(info, "sha", None)
+            if commit_hash:
+                resolved = str(commit_hash)
+                self._resolved_revision = resolved
+                return resolved
+        except Exception:
+            pass
         return self.revision
 
     def _load_model(self) -> None:

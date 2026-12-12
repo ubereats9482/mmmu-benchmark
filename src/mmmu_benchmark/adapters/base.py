@@ -42,6 +42,10 @@ class BaseAdapter(ABC):
         """Return the model identity used to isolate persisted evaluation results."""
         return self.model_name
 
+    def resolve_checkpoint_identity(self) -> str | None:
+        """Resolve the stable checkpoint identity used for reuse and attribution."""
+        return getattr(self, "checkpoint_revision", None)
+
     @abstractmethod
     def generate(
         self,

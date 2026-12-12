@@ -6,7 +6,7 @@ import errno
 import json
 import sys
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 from PIL import Image
@@ -395,3 +395,24 @@ def test_cli_accepts_transformers_provider() -> None:
 
     assert args.provider == "transformers"
     assert isinstance(build_adapter(args.provider, args.model), TransformersAdapter)
+
+
+def test_transformers_resolved_checkpoint_identity_is_stable(
+    monkeypatch: Any,
+) -> None:
+    import huggingface_hub
+
+    processor = FakeProcessor()
+    model = FakeModel()
+    model.config = SimpleNamespace(_commit_hash="resolved-commit")  # type: ignore[attr-defined]
+    _install_fake_transformers(monkeypatch, model, processor)
+    monkeypatch.setattr(
+        huggingface_hub.HfApi,
+        "model_info",
+        lambda *args, **kwargs: SimpleNamespace(sha="resolved-commit"),
+    )
+    adapter = TransformersAdapter("meta-models/Muse-Glimmer-30B")
+
+    assert adapter.checkpoint_revision == "main"
+    assert adapter.resolve_checkpoint_identity() == "resolved-commit"
+    assert adapter.checkpoint_revision == "resolved-commit"

@@ -18,7 +18,7 @@ from mmmu_benchmark.dataset import ALL_SUBJECTS, SUBJECT_TO_DISCIPLINE, MMMUItem
 from mmmu_benchmark.metrics import compute_metrics
 from mmmu_benchmark.parser import evaluate_response, get_mcq_candidates
 from mmmu_benchmark.prompt import ImagePart, TextPart, build_prompt_parts
-from mmmu_benchmark.runner import estimate_cost, run_evaluation
+from mmmu_benchmark.runner import estimate_cost, run_evaluation, sanitize_model_name
 
 
 def _make_item(
@@ -531,20 +531,34 @@ def test_standalone_I_is_valid_for_nine_options() -> None:
 def test_actual_attempts_for_non_retryable_and_retry_exhaustion(tmp_path: Path) -> None:
     items = [
         _make_item("non_retry", answer="A"),
+        _make_item("retry_then_terminal", answer="A"),
         _make_item("retry_exhaust", answer="A"),
     ]
 
     class NonRetryAdapter(MockAdapter):
         def generate(self, *args: object, **kwargs: object) -> ModelResponse:
             text = " ".join(p.text for p in args[0] if isinstance(p, TextPart))
-            qid = "non_retry" if "non_retry" in text else "retry_exhaust"
+            if "non_retry" in text:
+                qid = "non_retry"
+            elif "retry_then_terminal" in text:
+                qid = "retry_then_terminal"
+            else:
+                qid = "retry_exhaust"
             self.calls[qid] = self.calls.get(qid, 0) + 1
             if qid == "non_retry":
                 raise ValueError("bad request")
+            if qid == "retry_then_terminal":
+                if self.calls[qid] == 1:
+                    raise RetryableAPIError("503")
+                raise ValueError("400 terminal")
             raise RetryableAPIError("503")
 
     adapter = NonRetryAdapter(
-        {"non_retry": [ValueError("bad request")], "retry_exhaust": [RetryableAPIError("503")]}
+        {
+            "non_retry": [ValueError("bad request")],
+            "retry_then_terminal": [RetryableAPIError("503"), ValueError("400")],
+            "retry_exhaust": [RetryableAPIError("503")],
+        }
     )
     summary = run_evaluation(
         items,
@@ -558,7 +572,11 @@ def test_actual_attempts_for_non_retryable_and_retry_exhaustion(tmp_path: Path) 
         for line in Path(summary["results_jsonl"]).read_text(encoding="utf-8").splitlines()
     ]
     attempts = {record["id"]: record["attempts"] for record in records}
-    assert attempts == {"non_retry": 1, "retry_exhaust": 4}
+    assert attempts == {
+        "non_retry": 1,
+        "retry_then_terminal": 2,
+        "retry_exhaust": 4,
+    }
 
 
 def test_unknown_model_cost_requires_explicit_budget(tmp_path: Path) -> None:
@@ -584,7 +602,9 @@ def test_unknown_model_cost_requires_explicit_budget(tmp_path: Path) -> None:
 
 def test_result_identity_requires_full_identity_and_raw_response(tmp_path: Path) -> None:
     item = _make_item("q_identity")
-    jsonl_path = tmp_path / "results_gemini_shared-model_validation.jsonl"
+    jsonl_path = tmp_path / (
+        f"results_{sanitize_model_name('gemini:shared-model')}_validation.jsonl"
+    )
     jsonl_path.write_text(
         json.dumps(
             {
@@ -603,6 +623,7 @@ def test_result_identity_requires_full_identity_and_raw_response(tmp_path: Path)
     adapter.model_name = "shared-model"
     summary = run_evaluation([item], adapter, output_dir=tmp_path, resume=True)
     assert adapter.calls["q_identity"] == 1
+    assert summary["results_jsonl"] == str(jsonl_path)
     assert summary["metrics"]["overall"]["n_total"] == 1
 
 

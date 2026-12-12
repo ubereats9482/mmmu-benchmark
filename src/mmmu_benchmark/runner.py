@@ -141,12 +141,14 @@ def call_with_retry(
             return resp, attempt + 1
         except RetryableAPIError as exc:
             last_exc = exc
+            setattr(last_exc, "attempts", attempt + 1)
             if attempt < total_attempts - 1:
                 jitter = random.uniform(0.0, 0.5)
                 delay = base_delay * (2**attempt) + jitter
                 sleep_fn(delay)
         except Exception as exc:
             # Non-retryable error: fail fast for this item
+            setattr(exc, "attempts", attempt + 1)
             raise exc
 
     assert last_exc is not None
@@ -220,6 +222,15 @@ def run_evaluation(
         # A summary is never authoritative for a partially rewritten JSONL.
         summary_path.unlink(missing_ok=True)
 
+        resolver = getattr(adapter, "resolve_checkpoint_identity", None)
+        if callable(resolver):
+            try:
+                resolved_revision = resolver()
+            except RetryableAPIError:
+                resolved_revision = inference_identity["checkpoint_revision"]
+            if resolved_revision is not None:
+                inference_identity["checkpoint_revision"] = str(resolved_revision)
+
         existing_records = (
             load_jsonl_records(jsonl_path, recover_trailing=True) if resume else []
         )
@@ -234,27 +245,24 @@ def run_evaluation(
                 continue
             if r.get("model") not in (None, adapter.model_name):
                 continue
-            if r.get("checkpoint_revision") not in (
-                None,
-                inference_identity["checkpoint_revision"],
-            ):
+            if r.get("checkpoint_revision") != inference_identity["checkpoint_revision"]:
                 continue
             inference = r.get("inference")
             if isinstance(inference, dict):
-                if inference.get("provider") not in (None, inference_identity["provider"]):
+                if inference.get("provider") != inference_identity["provider"]:
                     continue
-                if inference.get("model") not in (None, adapter.model_name):
+                if inference.get("model") != adapter.model_name:
                     continue
-                if inference.get("checkpoint_revision") not in (
-                    None,
-                    inference_identity["checkpoint_revision"],
+                if (
+                    inference.get("checkpoint_revision")
+                    != inference_identity["checkpoint_revision"]
                 ):
                     continue
-                if inference.get("temperature") not in (None, 0.0):
+                if inference.get("temperature") != 0.0:
                     continue
-                if inference.get("top_p") not in (None, 1.0):
+                if inference.get("top_p") != 1.0:
                     continue
-                if inference.get("max_tokens") not in (None, max_tokens):
+                if inference.get("max_tokens") != max_tokens:
                     continue
             if r.get("strict_parsing") not in (None, strict_parsing):
                 continue
@@ -282,6 +290,14 @@ def run_evaluation(
                         max_tokens=max_tokens,
                         sleep_fn=sleep_fn,
                     )
+                    resolver = getattr(adapter, "resolve_checkpoint_identity", None)
+                    if callable(resolver):
+                        try:
+                            resolved_revision = resolver()
+                        except RetryableAPIError:
+                            resolved_revision = None
+                        if resolved_revision is not None:
+                            inference_identity["checkpoint_revision"] = str(resolved_revision)
                     parsed = evaluate_response(
                         resp.text,
                         item.question_type,
@@ -346,8 +362,6 @@ def run_evaluation(
                 f.flush()
                 os.fsync(f.fileno())
 
-    with lock_path.open("a+b") as summary_lock:
-        fcntl.flock(summary_lock.fileno(), fcntl.LOCK_EX)
         all_records = load_jsonl_records(jsonl_path)
         item_by_id = {item.id: item for item in items}
         scoped_records: list[dict[str, Any]] = []
@@ -356,10 +370,13 @@ def run_evaluation(
                 continue
             if r.get("provider") not in (None, inference_identity["provider"]):
                 continue
-            if r.get("checkpoint_revision") not in (
-                None,
-                inference_identity["checkpoint_revision"],
-            ):
+            if r.get("checkpoint_revision") != inference_identity["checkpoint_revision"]:
+                continue
+            inference = r.get("inference")
+            if isinstance(inference, dict):
+                if inference != inference_identity:
+                    continue
+            if r.get("strict_parsing") not in (None, strict_parsing):
                 continue
             rid = str(r["id"])
             item = item_by_id.get(rid)
