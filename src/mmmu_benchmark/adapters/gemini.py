@@ -10,7 +10,12 @@ from google import genai
 from google.genai import types
 from google.genai.errors import APIError
 
-from mmmu_benchmark.adapters.base import BaseAdapter, ModelResponse, RetryableAPIError
+from mmmu_benchmark.adapters.base import (
+    BaseAdapter,
+    GeminiSafetyError,
+    ModelResponse,
+    RetryableAPIError,
+)
 from mmmu_benchmark.prompt import ImagePart, PromptPart, TextPart
 
 RETRYABLE_HTTP_CODES = {429, 500, 502, 503, 504}
@@ -27,6 +32,7 @@ class GeminiAdapter(BaseAdapter):
         timeout_ms: int = DEFAULT_TIMEOUT_MS,
     ) -> None:
         super().__init__(model_name)
+        self.provider = "gemini"
         key = api_key or os.getenv("GEMINI_API_KEY")
         if not key:
             raise ValueError("GEMINI_API_KEY is required for GeminiAdapter.")
@@ -70,11 +76,40 @@ class GeminiAdapter(BaseAdapter):
         except (TimeoutError, ConnectionError, OSError, httpx.TransportError) as exc:
             raise RetryableAPIError(f"Network error calling Gemini API: {exc}") from exc
 
+        prompt_feedback = getattr(response, "prompt_feedback", None)
+        block_reason = getattr(prompt_feedback, "block_reason", None)
+        if block_reason is not None:
+            reason_name = getattr(block_reason, "name", str(block_reason))
+            if str(reason_name).upper() not in {"NONE", "BLOCK_REASON_UNSPECIFIED"}:
+                raise GeminiSafetyError(
+                    f"Gemini blocked the prompt by safety policy: {reason_name}"
+                )
+
         thoughts: list[str] = []
         answers: list[str] = []
         candidates = getattr(response, "candidates", None) or []
-        if candidates and getattr(candidates[0], "content", None):
-            for part in getattr(candidates[0].content, "parts", None) or []:
+        candidate = candidates[0] if candidates else None
+        finish_reason = getattr(candidate, "finish_reason", None) if candidate else None
+        finish_name = getattr(finish_reason, "name", str(finish_reason or ""))
+        finish_upper = str(finish_name).upper()
+        safety_reason_markers = (
+            "SAFETY",
+            "BLOCKLIST",
+            "PROHIBITED",
+            "SPII",
+            "RECITATION",
+            "MODEL_ARMOR",
+            "IMAGE_SAFETY",
+            "IMAGE_PROHIBITED",
+            "IMAGE_RECITATION",
+        )
+        if any(marker in finish_upper for marker in safety_reason_markers):
+            raise GeminiSafetyError(
+                f"Gemini blocked candidate generation by safety policy: {finish_name}"
+            )
+
+        if candidate and getattr(candidate, "content", None):
+            for part in getattr(candidate.content, "parts", None) or []:
                 part_text = getattr(part, "text", None) or ""
                 if not part_text:
                     continue
@@ -83,7 +118,11 @@ class GeminiAdapter(BaseAdapter):
                 else:
                     answers.append(part_text)
 
-        answer_text = "".join(answers) if answers else (response.text or "")
+        try:
+            response_text = response.text
+        except (AttributeError, ValueError):
+            response_text = None
+        answer_text = "".join(answers) if answers else (response_text or "")
         if thoughts:
             text = f"<think>{''.join(thoughts)}</think>\n{answer_text}".strip()
         else:
@@ -91,5 +130,14 @@ class GeminiAdapter(BaseAdapter):
 
         usage = getattr(response, "usage_metadata", None)
         in_tok = getattr(usage, "prompt_token_count", 0) or 0
-        out_tok = getattr(usage, "candidates_token_count", 0) or 0
-        return ModelResponse(text=text, input_tokens=in_tok, output_tokens=out_tok)
+        candidates_tok = getattr(usage, "candidates_token_count", 0) or 0
+        thoughts_tok = getattr(usage, "thoughts_token_count", 0) or 0
+        out_tok = candidates_tok + thoughts_tok
+        if "MAX_TOKENS" in finish_upper and out_tok < max_tokens:
+            out_tok = max_tokens
+        return ModelResponse(
+            text=text,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            raw_text=text,
+        )

@@ -40,8 +40,11 @@ htmlcov/
 
 # Benchmark outputs & caches
 results/
+!docs/results/
+!docs/results/*.json
 results_*.jsonl
 summary_*.json
+!docs/results/*.json
 *.log
 .cache/
 

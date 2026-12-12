@@ -5,14 +5,20 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from PIL import Image
 
-from mmmu_benchmark.adapters.base import BaseAdapter, ModelResponse, RetryableAPIError
+from mmmu_benchmark.adapters.base import (
+    BaseAdapter,
+    GeminiSafetyError,
+    ModelResponse,
+    RetryableAPIError,
+)
 from mmmu_benchmark.dataset import ALL_SUBJECTS, SUBJECT_TO_DISCIPLINE, MMMUItem, stratified_sample
 from mmmu_benchmark.metrics import compute_metrics
 from mmmu_benchmark.parser import evaluate_response, get_mcq_candidates
 from mmmu_benchmark.prompt import ImagePart, TextPart, build_prompt_parts
-from mmmu_benchmark.runner import run_evaluation
+from mmmu_benchmark.runner import estimate_cost, run_evaluation
 
 
 def _make_item(
@@ -72,7 +78,7 @@ def test_1_mcq_dynamic_options_and_seeded_fallback() -> None:
         assert len(cands) == n_opts
 
         res1 = evaluate_response(
-            "I am not sure at all.",
+            "No valid option is stated.",
             "multiple-choice",
             "A",
             opts,
@@ -81,7 +87,7 @@ def test_1_mcq_dynamic_options_and_seeded_fallback() -> None:
             random_seed=42,
         )
         res2 = evaluate_response(
-            "I am not sure at all.",
+            "No valid option is stated.",
             "multiple-choice",
             "A",
             opts,
@@ -228,6 +234,7 @@ def test_5_resume_and_no_double_counting(tmp_path: Path) -> None:
             "parse_failed": False,
             "is_fallback": False,
             "status": "success",
+            "raw_response": r"\boxed{A}",
         },
         {
             "id": "q_1",
@@ -240,6 +247,7 @@ def test_5_resume_and_no_double_counting(tmp_path: Path) -> None:
             "parse_failed": False,
             "is_fallback": False,
             "status": "success",
+            "raw_response": r"\boxed{B}",
         },
     ]
     jsonl_path.write_text(
@@ -381,6 +389,7 @@ def test_append_adds_missing_newline_separator(tmp_path: Path) -> None:
         "strict_parsing": False,
         "random_seed": 42,
         "status": "success",
+        "raw_response": r"\boxed{A}",
     }
     # Write without trailing newline
     jsonl_path.write_text(json.dumps(first_rec), encoding="utf-8")
@@ -502,5 +511,152 @@ def test_7b_official_reference_comparison_all_30_subjects(tmp_path: Path) -> Non
     assert metrics["overall"]["acc_official"] == 0.75
     for subj, exp_acc in expected_subject_acc.items():
         assert metrics["subject_breakdown"][subj]["acc_official"] == exp_acc
+
+
+def test_standalone_I_is_valid_for_nine_options() -> None:
+    options = [f"choice_{i}" for i in range(9)]
+    result = evaluate_response(
+        "Final answer:\nI",
+        "multiple-choice",
+        "I",
+        options,
+        question_id="q_i",
+        strict_parsing=True,
+    )
+    assert result.predicted_answer == "I"
+    assert result.is_correct is True
+    assert result.parse_failed is False
+
+
+def test_actual_attempts_for_non_retryable_and_retry_exhaustion(tmp_path: Path) -> None:
+    items = [
+        _make_item("non_retry", answer="A"),
+        _make_item("retry_exhaust", answer="A"),
+    ]
+
+    class NonRetryAdapter(MockAdapter):
+        def generate(self, *args: object, **kwargs: object) -> ModelResponse:
+            text = " ".join(p.text for p in args[0] if isinstance(p, TextPart))
+            qid = "non_retry" if "non_retry" in text else "retry_exhaust"
+            self.calls[qid] = self.calls.get(qid, 0) + 1
+            if qid == "non_retry":
+                raise ValueError("bad request")
+            raise RetryableAPIError("503")
+
+    adapter = NonRetryAdapter(
+        {"non_retry": [ValueError("bad request")], "retry_exhaust": [RetryableAPIError("503")]}
+    )
+    summary = run_evaluation(
+        items,
+        adapter,
+        output_dir=tmp_path,
+        max_retries=3,
+        sleep_fn=lambda _: None,
+    )
+    records = [
+        json.loads(line)
+        for line in Path(summary["results_jsonl"]).read_text(encoding="utf-8").splitlines()
+    ]
+    attempts = {record["id"]: record["attempts"] for record in records}
+    assert attempts == {"non_retry": 1, "retry_exhaust": 4}
+
+
+def test_unknown_model_cost_requires_explicit_budget(tmp_path: Path) -> None:
+    item = _make_item("q_unknown")
+    adapter = MockAdapter({"q_unknown": [r"\boxed{A}"]})
+    adapter.model_name = "unlisted-model"
+    cost = estimate_cost([item], "unlisted-model", max_tokens=2048, max_retries=3)
+    assert cost["pricing_known"] is False
+    assert cost["estimated_cost_usd"] is None
+    assert cost["estimated_attempts_per_item"] == 4
+    try:
+        run_evaluation(
+            [item],
+            adapter,
+            output_dir=tmp_path,
+            max_budget_usd=0,
+        )
+    except RuntimeError as exc:
+        assert "no known price entry" in str(exc)
+    else:
+        raise AssertionError("Unknown-model budget=0 must be rejected")
+
+
+def test_result_identity_requires_full_identity_and_raw_response(tmp_path: Path) -> None:
+    item = _make_item("q_identity")
+    jsonl_path = tmp_path / "results_gemini_shared-model_validation.jsonl"
+    jsonl_path.write_text(
+        json.dumps(
+            {
+                "id": "q_identity",
+                "provider": "gemini",
+                "model": "shared-model",
+                "checkpoint_revision": None,
+                "status": "success",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    adapter = MockAdapter({"q_identity": [r"\boxed{A}"]})
+    adapter.provider = "gemini"
+    adapter.model_name = "shared-model"
+    summary = run_evaluation([item], adapter, output_dir=tmp_path, resume=True)
+    assert adapter.calls["q_identity"] == 1
+    assert summary["metrics"]["overall"]["n_total"] == 1
+
+
+def test_no_resume_removes_old_summary(tmp_path: Path) -> None:
+    item = _make_item("q_overwrite")
+    old_jsonl = tmp_path / "results_mock-model_validation.jsonl"
+    old_jsonl.write_text(json.dumps({"id": "old", "status": "success"}) + "\n")
+    old_summary = tmp_path / "summary_mock-model_validation.json"
+    old_summary.write_text(json.dumps({"stale": True}))
+    adapter = MockAdapter({"q_overwrite": [r"\boxed{A}"]})
+
+    summary = run_evaluation(
+        [item],
+        adapter,
+        output_dir=tmp_path,
+        resume=False,
+    )
+    assert old_summary.exists()
+    assert json.loads(old_summary.read_text())["metrics"]["overall"]["n_total"] == 1
+    assert summary["metrics"]["overall"]["n_correct"] == 1
+
+
+def test_gemini_safety_is_api_error_without_fallback(tmp_path: Path) -> None:
+    item = _make_item("q_safety", answer="A")
+
+    class SafetyAdapter(MockAdapter):
+        def generate(self, *args: object, **kwargs: object) -> ModelResponse:
+            raise GeminiSafetyError("safety blocked")
+
+    adapter = SafetyAdapter({"q_safety": ["unused"]})
+    summary = run_evaluation(
+        [item],
+        adapter,
+        output_dir=tmp_path,
+        sleep_fn=lambda _: None,
+    )
+    overall = summary["metrics"]["overall"]
+    assert overall["api_error_count"] == 1
+    assert overall["parse_failure_count"] == 0
+    assert overall["n_correct"] == 0
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--max-retries", "-1"],
+        ["--max-tokens", "0"],
+        ["--max-budget-usd", "-0.01"],
+    ],
+)
+def test_cli_rejects_invalid_numeric_values(extra: list[str]) -> None:
+    from mmmu_benchmark.cli import parse_args
+
+    with pytest.raises(SystemExit):
+        parse_args(["--provider", "gemini", "--model", "gemma"] + extra)
 
 

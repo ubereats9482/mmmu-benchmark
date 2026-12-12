@@ -13,6 +13,7 @@ from PIL import Image
 
 from mmmu_benchmark import cli
 from mmmu_benchmark.adapters import TransformersAdapter
+from mmmu_benchmark.adapters.base import RunWideInitializationError
 from mmmu_benchmark.cli import build_adapter, parse_args
 from mmmu_benchmark.dataset import MMMUItem
 from mmmu_benchmark.prompt import ImagePart, TextPart
@@ -317,14 +318,14 @@ def test_non_transient_checkpoint_loading_error_is_not_retryable(
     sys.modules["transformers"].AutoProcessor.from_pretrained = classmethod(broken_loader)
     adapter = TransformersAdapter("meta-models/Muse-Glimmer-30B")
 
-    error: OSError | None = None
+    error: Exception | None = None
     try:
         adapter.generate([])
-    except OSError as exc:
+    except RunWideInitializationError as exc:
         error = exc
 
     assert error is not None
-    assert type(error) is OSError
+    assert "invalid processor configuration" in str(error)
 
 
 def test_non_muse_models_skip_special_tokens_in_scoring_text(

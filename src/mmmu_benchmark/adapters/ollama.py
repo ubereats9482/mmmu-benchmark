@@ -24,6 +24,7 @@ class OllamaAdapter(BaseAdapter):
         timeout_seconds: float = 300.0,
     ) -> None:
         super().__init__(model_name)
+        self.provider = "ollama"
         self.host = (host or os.getenv("OLLAMA_HOST") or "http://localhost:11434").rstrip("/")
         self.timeout_seconds = timeout_seconds
 

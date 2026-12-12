@@ -1,0 +1,387 @@
+{
+  "model": null,
+  "provider": null,
+  "checkpoint_revision": null,
+  "split": "validation",
+  "strict_parsing": false,
+  "random_seed": 42,
+  "source_jsonl": "results/results_gemma-4-31b-it_validation.jsonl",
+  "offline_recomputed": true,
+  "scorer": "latest-mmmu-benchmark",
+  "metrics": {
+    "overall": {
+      "n_total": 72,
+      "n_correct": 50,
+      "n_strict_correct": 49,
+      "parse_failure_count": 8,
+      "api_error_count": 2,
+      "acc_official": 0.694444,
+      "acc_strict": 0.680556,
+      "rate_parse_fail": 0.111111
+    },
+    "disciplines": {
+      "Art & Design": {
+        "n_total": 10,
+        "n_correct": 7,
+        "n_strict_correct": 7,
+        "parse_failure_count": 2,
+        "api_error_count": 0,
+        "acc_official": 0.7,
+        "acc_strict": 0.7,
+        "rate_parse_fail": 0.2
+      },
+      "Business": {
+        "n_total": 12,
+        "n_correct": 9,
+        "n_strict_correct": 9,
+        "parse_failure_count": 1,
+        "api_error_count": 0,
+        "acc_official": 0.75,
+        "acc_strict": 0.75,
+        "rate_parse_fail": 0.083333
+      },
+      "Science": {
+        "n_total": 12,
+        "n_correct": 8,
+        "n_strict_correct": 8,
+        "parse_failure_count": 1,
+        "api_error_count": 1,
+        "acc_official": 0.666667,
+        "acc_strict": 0.666667,
+        "rate_parse_fail": 0.083333
+      },
+      "Health & Medicine": {
+        "n_total": 12,
+        "n_correct": 8,
+        "n_strict_correct": 8,
+        "parse_failure_count": 0,
+        "api_error_count": 0,
+        "acc_official": 0.666667,
+        "acc_strict": 0.666667,
+        "rate_parse_fail": 0.0
+      },
+      "Humanities & Social Science": {
+        "n_total": 9,
+        "n_correct": 8,
+        "n_strict_correct": 8,
+        "parse_failure_count": 0,
+        "api_error_count": 0,
+        "acc_official": 0.888889,
+        "acc_strict": 0.888889,
+        "rate_parse_fail": 0.0
+      },
+      "Tech & Engineering": {
+        "n_total": 17,
+        "n_correct": 10,
+        "n_strict_correct": 9,
+        "parse_failure_count": 4,
+        "api_error_count": 1,
+        "acc_official": 0.588235,
+        "acc_strict": 0.529412,
+        "rate_parse_fail": 0.235294
+      }
+    },
+    "subject_breakdown": {
+      "Art": {
+        "n_total": 2,
+        "n_correct": 1,
+        "n_strict_correct": 1,
+        "parse_failure_count": 0,
+        "api_error_count": 0,
+        "acc_official": 0.5,
+        "acc_strict": 0.5,
+        "rate_parse_fail": 0.0
+      },
+      "Art_Theory": {
+        "n_total": 3,
+        "n_correct": 3,
+        "n_strict_correct": 3,
+        "parse_failure_count": 0,
+        "api_error_count": 0,
+        "acc_official": 1.0,
+        "acc_strict": 1.0,
+        "rate_parse_fail": 0.0
+      },
+      "Design": {
+        "n_total": 2,
+        "n_correct": 2,
+        "n_strict_correct": 2,
+        "parse_failure_count": 0,
+        "api_error_count": 0,
+        "acc_official": 1.0,
+        "acc_strict": 1.0,
+        "rate_parse_fail": 0.0
+      },
+      "Music": {
+        "n_total": 3,
+        "n_correct": 1,
+        "n_strict_correct": 1,
+        "parse_failure_count": 2,
+        "api_error_count": 0,
+        "acc_official": 0.333333,
+        "acc_strict": 0.333333,
+        "rate_parse_fail": 0.666667
+      },
+      "Accounting": {
+        "n_total": 2,
+        "n_correct": 0,
+        "n_strict_correct": 0,
+        "parse_failure_count": 1,
+        "api_error_count": 0,
+        "acc_official": 0.0,
+        "acc_strict": 0.0,
+        "rate_parse_fail": 0.5
+      },
+      "Economics": {
+        "n_total": 2,
+        "n_correct": 2,
+        "n_strict_correct": 2,
+        "parse_failure_count": 0,
+        "api_error_count": 0,
+        "acc_official": 1.0,
+        "acc_strict": 1.0,
+        "rate_parse_fail": 0.0
+      },
+      "Finance": {
+        "n_total": 3,
+        "n_correct": 3,
+        "n_strict_correct": 3,
+        "parse_failure_count": 0,
+        "api_error_count": 0,
+        "acc_official": 1.0,
+        "acc_strict": 1.0,
+        "rate_parse_fail": 0.0
+      },
+      "Manage": {
+        "n_total": 3,
+        "n_correct": 2,
+        "n_strict_correct": 2,
+        "parse_failure_count": 0,
+        "api_error_count": 0,
+        "acc_official": 0.666667,
+        "acc_strict": 0.666667,
+        "rate_parse_fail": 0.0
+      },
+      "Marketing": {
+        "n_total": 2,
+        "n_correct": 2,
+        "n_strict_correct": 2,
+        "parse_failure_count": 0,
+        "api_error_count": 0,
+        "acc_official": 1.0,
+        "acc_strict": 1.0,
+        "rate_parse_fail": 0.0
+      },
+      "Biology": {
+        "n_total": 2,
+        "n_correct": 2,
+        "n_strict_correct": 2,
+        "parse_failure_count": 0,
+        "api_error_count": 0,
+        "acc_official": 1.0,
+        "acc_strict": 1.0,
+        "rate_parse_fail": 0.0
+      },
+      "Chemistry": {
+        "n_total": 3,
+        "n_correct": 1,
+        "n_strict_correct": 1,
+        "parse_failure_count": 0,
+        "api_error_count": 1,
+        "acc_official": 0.333333,
+        "acc_strict": 0.333333,
+        "rate_parse_fail": 0.0
+      },
+      "Geography": {
+        "n_total": 3,
+        "n_correct": 3,
+        "n_strict_correct": 3,
+        "parse_failure_count": 0,
+        "api_error_count": 0,
+        "acc_official": 1.0,
+        "acc_strict": 1.0,
+        "rate_parse_fail": 0.0
+      },
+      "Math": {
+        "n_total": 2,
+        "n_correct": 0,
+        "n_strict_correct": 0,
+        "parse_failure_count": 1,
+        "api_error_count": 0,
+        "acc_official": 0.0,
+        "acc_strict": 0.0,
+        "rate_parse_fail": 0.5
+      },
+      "Physics": {
+        "n_total": 2,
+        "n_correct": 2,
+        "n_strict_correct": 2,
+        "parse_failure_count": 0,
+        "api_error_count": 0,
+        "acc_official": 1.0,
+        "acc_strict": 1.0,
+        "rate_parse_fail": 0.0
+      },
+      "Basic_Medical_Science": {
+        "n_total": 3,
+        "n_correct": 2,
+        "n_strict_correct": 2,
+        "parse_failure_count": 0,
+        "api_error_count": 0,
+        "acc_official": 0.666667,
+        "acc_strict": 0.666667,
+        "rate_parse_fail": 0.0
+      },
+      "Clinical_Medicine": {
+        "n_total": 2,
+        "n_correct": 0,
+        "n_strict_correct": 0,
+        "parse_failure_count": 0,
+        "api_error_count": 0,
+        "acc_official": 0.0,
+        "acc_strict": 0.0,
+        "rate_parse_fail": 0.0
+      },
+      "Diagnostics_and_Laboratory_Medicine": {
+        "n_total": 2,
+        "n_correct": 1,
+        "n_strict_correct": 1,
+        "parse_failure_count": 0,
+        "api_error_count": 0,
+        "acc_official": 0.5,
+        "acc_strict": 0.5,
+        "rate_parse_fail": 0.0
+      },
+      "Pharmacy": {
+        "n_total": 3,
+        "n_correct": 3,
+        "n_strict_correct": 3,
+        "parse_failure_count": 0,
+        "api_error_count": 0,
+        "acc_official": 1.0,
+        "acc_strict": 1.0,
+        "rate_parse_fail": 0.0
+      },
+      "Public_Health": {
+        "n_total": 2,
+        "n_correct": 2,
+        "n_strict_correct": 2,
+        "parse_failure_count": 0,
+        "api_error_count": 0,
+        "acc_official": 1.0,
+        "acc_strict": 1.0,
+        "rate_parse_fail": 0.0
+      },
+      "History": {
+        "n_total": 3,
+        "n_correct": 3,
+        "n_strict_correct": 3,
+        "parse_failure_count": 0,
+        "api_error_count": 0,
+        "acc_official": 1.0,
+        "acc_strict": 1.0,
+        "rate_parse_fail": 0.0
+      },
+      "Literature": {
+        "n_total": 2,
+        "n_correct": 2,
+        "n_strict_correct": 2,
+        "parse_failure_count": 0,
+        "api_error_count": 0,
+        "acc_official": 1.0,
+        "acc_strict": 1.0,
+        "rate_parse_fail": 0.0
+      },
+      "Sociology": {
+        "n_total": 2,
+        "n_correct": 1,
+        "n_strict_correct": 1,
+        "parse_failure_count": 0,
+        "api_error_count": 0,
+        "acc_official": 0.5,
+        "acc_strict": 0.5,
+        "rate_parse_fail": 0.0
+      },
+      "Psychology": {
+        "n_total": 2,
+        "n_correct": 2,
+        "n_strict_correct": 2,
+        "parse_failure_count": 0,
+        "api_error_count": 0,
+        "acc_official": 1.0,
+        "acc_strict": 1.0,
+        "rate_parse_fail": 0.0
+      },
+      "Agriculture": {
+        "n_total": 2,
+        "n_correct": 1,
+        "n_strict_correct": 1,
+        "parse_failure_count": 0,
+        "api_error_count": 0,
+        "acc_official": 0.5,
+        "acc_strict": 0.5,
+        "rate_parse_fail": 0.0
+      },
+      "Architecture_and_Engineering": {
+        "n_total": 2,
+        "n_correct": 1,
+        "n_strict_correct": 1,
+        "parse_failure_count": 1,
+        "api_error_count": 0,
+        "acc_official": 0.5,
+        "acc_strict": 0.5,
+        "rate_parse_fail": 0.5
+      },
+      "Computer_Science": {
+        "n_total": 3,
+        "n_correct": 3,
+        "n_strict_correct": 3,
+        "parse_failure_count": 0,
+        "api_error_count": 0,
+        "acc_official": 1.0,
+        "acc_strict": 1.0,
+        "rate_parse_fail": 0.0
+      },
+      "Electronics": {
+        "n_total": 3,
+        "n_correct": 0,
+        "n_strict_correct": 0,
+        "parse_failure_count": 1,
+        "api_error_count": 0,
+        "acc_official": 0.0,
+        "acc_strict": 0.0,
+        "rate_parse_fail": 0.333333
+      },
+      "Energy_and_Power": {
+        "n_total": 2,
+        "n_correct": 1,
+        "n_strict_correct": 0,
+        "parse_failure_count": 2,
+        "api_error_count": 0,
+        "acc_official": 0.5,
+        "acc_strict": 0.0,
+        "rate_parse_fail": 1.0
+      },
+      "Materials": {
+        "n_total": 3,
+        "n_correct": 2,
+        "n_strict_correct": 2,
+        "parse_failure_count": 0,
+        "api_error_count": 1,
+        "acc_official": 0.666667,
+        "acc_strict": 0.666667,
+        "rate_parse_fail": 0.0
+      },
+      "Mechanical_Engineering": {
+        "n_total": 2,
+        "n_correct": 2,
+        "n_strict_correct": 2,
+        "parse_failure_count": 0,
+        "api_error_count": 0,
+        "acc_official": 1.0,
+        "acc_strict": 1.0,
+        "rate_parse_fail": 0.0
+      }
+    }
+  }
+}
