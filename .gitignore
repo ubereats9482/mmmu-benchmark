@@ -52,3 +52,8 @@ summary_*.json
 .DS_Store
 .vscode/
 .idea/
+
+# AI report rendering intermediates
+ai_log/render_report_pdf.py
+ai_log/render_report_html.py
+ai_log/technical-report.html
